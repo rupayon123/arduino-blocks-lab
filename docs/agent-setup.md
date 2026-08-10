@@ -2,6 +2,14 @@
 
 The public web app can generate and autosave projects by itself, but real USB upload needs the local agent because browsers cannot directly compile arbitrary Arduino sketches and upload them to serial boards.
 
+The downloadable macOS desktop build already contains and automatically starts
+this local agent and a verified native ARM64 Arduino CLI 1.5.1. Desktop users do
+not need to clone the repository, install Node.js or npm packages, or keep a
+Terminal window open. Choose **Prepare Arduino Uno support** in the app to
+install the exact AVR core and current project's libraries, then let
+`compiler.describe` prove them. The first launch reports readiness in a native
+dialog, and **Arduino Blocks Lab → Hardware Setup Status…** reruns it.
+
 The simplest path after cloning this repo is:
 
 ```bash
@@ -17,6 +25,8 @@ npm run agent:preflight
 If the preflight returns `READY_FOR_REAL_UPLOAD_TEST=1`, your machine is ready for the first real upload.
 
 The launcher installs missing workspace packages on first run, checks whether Arduino CLI is available, and starts the localhost helper. Keep that terminal open while using the public web app. You can also open `http://127.0.0.1:47631/` to see the local helper status page.
+
+On first contact, the web app obtains a short-lived session from the helper. The token stays in browser memory, is scoped to the exact app origin, expires after 30 minutes, and is replaced automatically. It is never written to this repository or browser storage.
 
 ## Fastest way to confirm real-board readiness
 
@@ -37,23 +47,80 @@ If your board appears, you can return to the running web app and upload from Boa
 
 ## Browser Access Safety
 
-The agent only listens on `127.0.0.1`, and browser requests are limited to trusted origins. The default allowlist is:
+The agent always binds to `127.0.0.1`; there is no remote-listen option. Browser requests are limited to exact trusted origins and every RPC or events connection needs an ephemeral paired session. The default allowlist is:
 
+- `abl://app` (the packaged desktop renderer only)
 - `https://rupayon123.github.io`
 - `http://localhost:5173`
 - `http://127.0.0.1:5173`
 - `http://localhost:4173`
 - `http://127.0.0.1:4173`
 
-Use `ABL_ALLOWED_ORIGINS` only when you intentionally host the web app somewhere else:
+The agent also allows its own status/confirmation origin on the selected localhost port. Use `ABL_ALLOWED_ORIGINS` only when you intentionally host the web app somewhere else:
 
 ```bash
 ABL_ALLOWED_ORIGINS="https://your-site.example,http://localhost:5173" npm run agent
 ```
 
-Boards Manager package indexes must use HTTPS URLs.
+Configured production origins must use HTTPS. Plain HTTP is accepted only for exact `localhost`, `127.0.0.1`, or `[::1]` development origins. Entries with credentials, paths, queries, fragments, invalid syntax, or non-loopback HTTP are rejected at startup. Custom entries extend—rather than remove—the GitHub Pages and local-development defaults.
 
-## macOS
+The desktop exception is a built-in literal, not a configurable custom-scheme rule. Only `abl://app` is accepted; other schemes, hosts, paths, and lookalikes remain denied.
+
+Boards Manager package indexes must use HTTPS URLs. Credentialed URLs and obvious localhost, link-local, or private-IP targets are rejected.
+
+### Compiled firmware for simulation
+
+The compiled-simulation path is separate from the legacy `sketch.compile` and `sketch.upload` calls. A paired browser first calls `compiler.describe` with no parameters. The response is contract `1.0.0` capability metadata containing the installed Arduino Uno toolchain profile, compiler identity/version, and exact versions of libraries Arduino CLI would select for that FQBN. The agent obtains the compiler identity from Arduino CLI's expanded build properties in a private probe sketch, without building or retaining firmware. For the measured workspace, the profile is:
+
+```text
+arduino-cli-1.5.1/arduino-avr-1.8.8
+```
+
+Callers must use the value returned by `compiler.describe`; they must not assume the measured example is installed on another computer. A library can be sent only as a `{ name, version }` pair copied from the described capability set. The empty library list is valid for sketches such as Blink. Unversioned project library names are not silently resolved or installed by this path.
+
+The seven golden projects currently pin these Arduino Library Manager identities:
+
+```text
+Servo@1.3.0
+DHT sensor library@1.4.7
+Adafruit Unified Sensor@1.1.15
+LiquidCrystal I2C@1.1.2
+Adafruit NeoPixel@1.15.5
+```
+
+The Libraries action sends each full `Name@version` value as one validated Arduino CLI argument, then calls `compiler.describe` again. A missing or different installed version remains a compile blocker; the app does not turn a successful process exit into an unverified “ready” state.
+
+`compiler.compile` accepts the compiler adapter request directly as its RPC `params`: contract version, bounded request ID, source, lowercase SHA-256 source hash, `arduino:avr:uno`, exact library pins, and exact toolchain profile. The helper verifies the installed CLI/core/libraries without upgrading them, compiles with `execFile` argument arrays into private per-request sketch/build/output directories, validates and LF-normalizes the generated Intel HEX, derives the compiler/core manifest from Arduino CLI structured build data, and removes the directories after reading the artifact. The response contains no absolute host paths.
+
+This production firmware RPC currently supports Arduino Uno only. Unsupported boards, missing or different library pins, mismatched profiles, compiler timeouts, output-limit failures, compile errors, and invalid artifacts return distinct bounded error codes. `sketch.compile` and `sketch.upload` retain their existing compatibility behavior, including optional core/library preparation; the stricter firmware RPC never installs or upgrades dependencies.
+
+### Upload the exact simulated firmware
+
+The verified product path uses `firmware.upload`, not legacy `sketch.upload`. Before calling the agent, `apps/web/src/firmwareUploadAdapter.ts` recomputes the generated-source SHA-256, validates the compile manifest and Intel HEX, and recomputes the exact firmware SHA-256 used by the simulator. The bounded RPC sends the artifact and identities but not a duplicate copy of the Arduino source.
+
+The agent independently checks the strict artifact schema, Intel HEX record lengths/checksums/EOF, exact firmware SHA-256, source identity, Uno FQBN, compiler/core manifest, installed Arduino CLI/core/compiler profile, and exact library pins. A declared compiler or compiler-version mismatch fails before native upload. After one-time approval it writes only that validated HEX to a private temporary file and runs exactly one argument-array command:
+
+```text
+arduino-cli upload -p <port> --fqbn arduino:avr:uno -i <private.hex> --verify
+```
+
+This path never recompiles, installs, or upgrades anything. It has one bounded native upload attempt, always removes its temporary directory, and returns a path-free receipt naming the request ID, firmware hash, canonical manifest hash, source hash, Uno target, port, and toolchain profile. The manifest hash includes compiler/core identities and every exact library pin. A timeout or disconnected response is not retried automatically because the board's physical state may be ambiguous.
+
+### Upload confirmation
+
+Physical upload is the one action that changes a connected board, so it requires a local one-time approval:
+
+1. Click **Upload** in Arduino Blocks Lab.
+2. The first request stops before upload and creates a five-minute confirmation. The exact-artifact path performs no compilation or installation at all.
+3. Open the URL shown in the Board log, or open `http://127.0.0.1:47631/` and choose **Review upload**.
+4. Check the request, FQBN, USB port, and—in the verified path—the full firmware SHA-256, then choose **Approve one upload** or **Deny**.
+5. Return to the app and click **Upload** again.
+
+For `firmware.upload`, approval is bound to the paired session plus the exact firmware hash, source hash, compile request ID, toolchain profile, Uno target, and resolved USB port. Legacy `sketch.upload` retains its source/dependency binding. Approval is consumed once. Changed firmware, source, toolchain, board/port, agent restart, denial, or expiry requires a new approval. A confirmation never uploads by itself.
+
+Approval cannot be submitted by the hosted app. Confirmation routes do not grant CORS access, and the POST requires both the local agent page's exact Origin and a random review token rendered only into that local page. Cross-origin fetches and forms are rejected even if they know the public confirmation URL.
+
+## macOS web-development helper
 
 ```bash
 brew install arduino-cli
@@ -61,6 +128,14 @@ git clone https://github.com/rupayon123/arduino-blocks-lab.git
 cd arduino-blocks-lab
 npm run agent
 ```
+
+For the downloaded macOS ARM64 app, use the bundled CLI and choose **Prepare
+Arduino Uno support**; do not run the web-development commands above. The app
+starts and stops its helper itself. Its exact core/library preparation needs an
+internet connection once. Because Arduino's official macOS AVR compiler and
+uploader are currently Intel binaries, Apple may separately request Rosetta on
+a fresh Apple Silicon Mac. The app keeps Uno core readiness blocked unless the
+compiler actually answers.
 
 ## Windows
 
@@ -127,6 +202,8 @@ The same panel includes Connection Doctor. It watches the current setup state an
 
 The same panel also includes a serial console. Choose a baud rate, open Monitor, then send commands with no ending, newline, carriage return, or both NL + CR. The agent passes the baud rate to Arduino CLI monitor with `--config baudrate=<value>`.
 
+Serial monitor events and writes are scoped to the paired app origin. RPC bodies, sketches, library lists, serial writes, concurrent CLI work, sessions, sockets, and request rates all have fixed local limits; limit failures return a clear error and `Retry-After` where applicable.
+
 ## Local Status Page
 
 When the agent is running, `http://127.0.0.1:47631/` shows a friendly status page with:
@@ -139,10 +216,19 @@ When the agent is running, `http://127.0.0.1:47631/` shows a friendly status pag
 
 ## Troubleshooting
 
-- If the app says the agent is offline, run `npm run agent` from the repo folder.
-- If the app says Arduino CLI is not ready, install `arduino-cli` and make sure it is on your `PATH`.
+- If the downloaded desktop app says the agent is offline, reopen it and run
+  **Arduino Blocks Lab → Hardware Setup Status…**. For the hosted web app or a
+  source checkout, run `npm run agent` from the repo folder.
+- If the app says pairing is missing or expired, click **Check agent** again. The in-memory session will be recreated; do not paste a token into the app or save one in a file.
+- If upload says approval is required, use the local status page to approve the exact pending upload, then click **Upload** again.
+- If a confirmation is missing or expired, request upload again. Nothing was written to the board.
+- If the downloaded macOS ARM64 app says its bundled Arduino CLI is not ready,
+  reinstall that desktop build. For the hosted web app or a source checkout,
+  install `arduino-cli` and make sure it is on your `PATH`.
 - If a third-party board does not appear in search, add its Boards Manager package URL in the Board panel, then search again.
 - If a board is not detected, try another USB cable and confirm the board appears in Arduino IDE or `arduino-cli board list`.
 - If upload fails on Linux, check serial permissions.
 - If a library fails to install, confirm the library name is available through Arduino Library Manager.
 - If Connection Doctor shows an `avrdude` sync issue, confirm the board target and port match the actual board, reconnect USB, then try reset right before upload.
+
+The maintained threat model is in [`docs/security/local-agent-threat-model.md`](security/local-agent-threat-model.md). The security-boundary decision is recorded in [`docs/adr/0003-local-agent-security-boundary.md`](adr/0003-local-agent-security-boundary.md).

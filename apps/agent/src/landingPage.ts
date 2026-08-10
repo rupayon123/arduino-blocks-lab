@@ -6,6 +6,18 @@ export type AgentLandingStatus = {
   boardCount: number;
   webAppUrl: string;
   docsUrl: string;
+  pendingConfirmations?: UploadConfirmationView[];
+};
+
+export type UploadConfirmationView = {
+  id: string;
+  state: "pending" | "approved" | "denied" | "expired";
+  sketchName: string;
+  board: string;
+  port: string;
+  artifactHash?: string;
+  reviewToken?: string;
+  expiresAt: number;
 };
 
 function escapeHtml(value: string) {
@@ -23,6 +35,21 @@ export function renderAgentLandingPage(status: AgentLandingStatus) {
   const escapedDetail = escapeHtml(status.cliDetail ?? (status.cliAvailable ? "Arduino CLI is answering." : "Install Arduino CLI, then restart this helper."));
   const escapedWebAppUrl = escapeHtml(status.webAppUrl);
   const escapedDocsUrl = escapeHtml(status.docsUrl);
+  const confirmationList = (status.pendingConfirmations ?? [])
+    .map((confirmation) => {
+      const action = confirmation.state === "approved" ? "View approval" : "Review upload";
+      return `<li><strong>${escapeHtml(confirmation.sketchName)}</strong> → ${escapeHtml(confirmation.board)} on <code>${escapeHtml(
+        confirmation.port
+      )}</code>${confirmation.artifactHash ? ` · firmware <code>${escapeHtml(confirmation.artifactHash.slice(0, 12))}</code>` : ""} <a href="/confirm/${encodeURIComponent(confirmation.id)}">${action}</a></li>`;
+    })
+    .join("\n");
+  const confirmationPanel = confirmationList
+    ? `<section class="panel">
+        <h2>Upload confirmation</h2>
+        <p>Review this local action before Arduino Blocks Lab changes a connected board.</p>
+        <ul>${confirmationList}</ul>
+      </section>`
+    : "";
 
   return `<!doctype html>
 <html lang="en">
@@ -210,6 +237,8 @@ export function renderAgentLandingPage(status: AgentLandingStatus) {
         </div>
       </section>
 
+      ${confirmationPanel}
+
       <section class="panel">
         <h2>Connection details</h2>
         <ul>
@@ -219,6 +248,68 @@ export function renderAgentLandingPage(status: AgentLandingStatus) {
           <li><strong>RPC endpoint:</strong> <code>http://127.0.0.1:${status.port}/rpc</code></li>
         </ul>
       </section>
+    </main>
+  </body>
+</html>`;
+}
+
+export function renderUploadConfirmationPage(confirmation: UploadConfirmationView) {
+  const escapedName = escapeHtml(confirmation.sketchName);
+  const escapedBoard = escapeHtml(confirmation.board);
+  const escapedPort = escapeHtml(confirmation.port);
+  const action = `/confirm/${encodeURIComponent(confirmation.id)}`;
+  const expiresAt = escapeHtml(new Date(confirmation.expiresAt).toLocaleTimeString());
+  const artifactHash = confirmation.artifactHash ? escapeHtml(confirmation.artifactHash) : undefined;
+  const reviewToken = confirmation.reviewToken ? escapeHtml(confirmation.reviewToken) : undefined;
+  const artifactRow = artifactHash ? `<dt>Firmware SHA-256</dt><dd><code>${artifactHash}</code></dd>` : "";
+  const pending = confirmation.state === "pending";
+  const title = pending ? "Confirm Arduino upload" : confirmation.state === "approved" ? "Upload approved" : "Upload not approved";
+  const next = pending && reviewToken
+    ? `<form method="post" action="${action}">
+        <input type="hidden" name="reviewToken" value="${reviewToken}" />
+        <button class="approve" name="decision" value="approve" type="submit">Approve one upload</button>
+        <button class="deny" name="decision" value="deny" type="submit">Deny</button>
+      </form>`
+    : pending
+      ? "<p class=\"notice\">This confirmation page is incomplete. Return to Arduino Blocks Lab and request upload again.</p>"
+    : confirmation.state === "approved"
+      ? `<p class="notice">Return to Arduino Blocks Lab and click Upload again. The approval is valid once for this exact ${artifactHash ? "firmware artifact" : "sketch"}, board, and port.</p>`
+      : "<p class=\"notice\">This upload was denied or expired. Nothing was written to the board.</p>";
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>${title}</title>
+    <style>
+      :root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, sans-serif; color: #173246; background: #eaf7ff; }
+      * { box-sizing: border-box; }
+      body { min-height: 100vh; margin: 0; padding: 20px; display: grid; place-items: center; }
+      main { width: min(620px, 100%); display: grid; gap: 18px; padding: 24px; border: 1px solid #b7d8e8; border-radius: 10px; background: #fffefd; box-shadow: 0 18px 38px rgba(17, 121, 186, .14); }
+      h1, p { margin: 0; }
+      p { color: #5e7281; line-height: 1.5; }
+      dl { display: grid; grid-template-columns: max-content 1fr; gap: 10px 16px; margin: 0; }
+      dt { color: #5e7281; font-weight: 750; } dd { margin: 0; overflow-wrap: anywhere; font-weight: 750; }
+      form { display: flex; flex-wrap: wrap; gap: 10px; }
+      button, a { min-height: 44px; padding: 0 16px; border-radius: 8px; font: inherit; font-weight: 800; cursor: pointer; }
+      button { border: 1px solid #b7d8e8; } .approve { color: white; background: #1179ba; border-color: #1179ba; } .deny { color: #8b2e20; background: #fff1ed; }
+      a { display: inline-flex; align-items: center; width: fit-content; color: #1179ba; text-decoration: none; border: 1px solid #b7d8e8; background: #dff5ff; }
+      .notice { padding: 12px; border-radius: 8px; background: #dff7ea; color: #245c42; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>${title}</h1>
+      <p>Only approve if you just requested this upload. Approval is local, expires at ${expiresAt}, and cannot be reused for a changed ${artifactHash ? "exact firmware artifact" : "sketch"}.</p>
+      <dl>
+        <dt>Sketch</dt><dd>${escapedName}</dd>
+        <dt>Board</dt><dd>${escapedBoard}</dd>
+        <dt>USB port</dt><dd>${escapedPort}</dd>
+        ${artifactRow}
+      </dl>
+      ${next}
+      <a href="/">Back to agent status</a>
     </main>
   </body>
 </html>`;

@@ -2,6 +2,10 @@ export type PinValue = string | number | boolean;
 
 export type PinMap = Record<string, PinValue>;
 
+export type PartPropertyValue = PinValue | null;
+
+export type PartProperties = Record<string, PartPropertyValue>;
+
 export type BoardDefinition = {
   id: string;
   name: string;
@@ -44,6 +48,80 @@ export type ComponentCategory =
   | "communication"
   | "power";
 
+/**
+ * Describes how an Arduino board uses a component pin. This is deliberately
+ * board-centric so simulator controls can distinguish pins that students may
+ * drive (inputs) from pins that the sketch drives (outputs).
+ */
+export type BoardPinDirection =
+  | "input"
+  | "input-pullup"
+  | "output"
+  | "bidirectional"
+  | "bus"
+  | "power"
+  | "ground"
+  | "configuration";
+
+export type ElectricalSignalType =
+  | "digital"
+  | "analog"
+  | "pwm"
+  | "power"
+  | "ground"
+  | "i2c"
+  | "spi"
+  | "uart"
+  | "passive"
+  | "mixed"
+  | "unknown";
+
+export type ElectricalDirection =
+  | "input"
+  | "output"
+  | "bidirectional"
+  | "passive"
+  | "source"
+  | "sink"
+  | "not-applicable"
+  | "unknown";
+
+export type ElectricalDescriptor = {
+  signalType: ElectricalSignalType;
+  direction: ElectricalDirection;
+  nominalVoltage?: number;
+  minimumVoltage?: number;
+  maximumVoltage?: number;
+  pull?: "up" | "down" | "none";
+};
+
+export type CapabilityState = "supported" | "partial" | "unsupported" | "planned";
+
+export type CapabilitySupport = {
+  state: CapabilityState;
+  reason?: string;
+  features?: string[];
+};
+
+export type ComponentCapabilities = {
+  visual: CapabilitySupport;
+  simulation: CapabilitySupport;
+};
+
+export type ComponentVisualDescriptor = {
+  renderer: "builtin" | "web-component" | "svg" | "custom";
+  rendererId: string;
+  version?: string;
+  properties?: PartProperties;
+};
+
+export type ComponentSimulationDescriptor = {
+  kind: "digital" | "analog" | "protocol" | "hybrid" | "custom";
+  modelId: string;
+  version?: string;
+  parameters?: PartProperties;
+};
+
 export type ComponentDefinition = {
   id: string;
   name: string;
@@ -51,9 +129,13 @@ export type ComponentDefinition = {
   description: string;
   defaultPins: PinMap;
   pinLabels: Record<string, string>;
+  boardPinDirections?: Record<string, BoardPinDirection>;
   wiring: WiringHint[];
   runtime?: RuntimeTemplate;
   simulatorHints?: string[];
+  capabilities?: ComponentCapabilities;
+  visual?: ComponentVisualDescriptor;
+  simulation?: ComponentSimulationDescriptor;
 };
 
 export type ComponentInstance = {
@@ -61,6 +143,8 @@ export type ComponentInstance = {
   componentId: string;
   label: string;
   pins: PinMap;
+  values?: PartProperties;
+  configuration?: PartProperties;
 };
 
 export type BlockValueType = "boolean" | "number" | "string" | "color" | "component" | "pin";
@@ -113,7 +197,7 @@ export type ProgramStep =
   | { kind: "relay-write"; componentId: string; value: "HIGH" | "LOW" | boolean }
   | { kind: "ir-read-serial"; componentId: string };
 
-export type ProjectSchemaVersion = "1.0.0" | "1.1.0";
+export type ProjectSchemaVersion = "1.0.0" | "1.1.0" | "2.0.0";
 
 export type ProjectDocument = {
   schemaVersion: ProjectSchemaVersion;
@@ -128,6 +212,7 @@ export type ProjectDocument = {
   pinAssignments?: PinAssignment[];
   componentPlacement?: ComponentPlacement[];
   connections?: CircuitConnection[];
+  nets?: CircuitNet[];
   simulationState?: SimulationState;
 };
 
@@ -144,8 +229,90 @@ export type ComponentPlacement = {
   y: number;
   rotation?: number;
   layer?: "board" | "breadboard" | "three-d";
+  orientation?: ComponentOrientation;
+  label?: ComponentPlacementLabel;
+  zIndex?: number;
+  locked?: boolean;
 };
 
+export type CircuitPoint = {
+  x: number;
+  y: number;
+};
+
+export type ComponentOrientation = {
+  rotation: number;
+  flipHorizontal?: boolean;
+  flipVertical?: boolean;
+};
+
+export type ComponentPlacementLabel = {
+  text: string;
+  visible: boolean;
+  offset?: CircuitPoint;
+};
+
+type CircuitEndpointBase = {
+  id: string;
+  electrical?: ElectricalDescriptor;
+};
+
+export type BoardPinEndpoint = CircuitEndpointBase & {
+  kind: "board-pin";
+  boardId: string;
+  pin: string;
+};
+
+export type ComponentPinEndpoint = CircuitEndpointBase & {
+  kind: "component-pin";
+  componentId: string;
+  pin: string;
+};
+
+export type BreadboardHoleEndpoint = CircuitEndpointBase & {
+  kind: "breadboard-hole";
+  breadboardId: string;
+  hole: string;
+};
+
+export type BreadboardRailEndpoint = CircuitEndpointBase & {
+  kind: "breadboard-rail";
+  breadboardId: string;
+  rail: "positive" | "negative";
+  segment?: string;
+};
+
+export type LooseEndEndpoint = CircuitEndpointBase & {
+  kind: "loose-end";
+  x: number;
+  y: number;
+  label?: string;
+};
+
+export type CircuitEndpoint =
+  | BoardPinEndpoint
+  | ComponentPinEndpoint
+  | BreadboardHoleEndpoint
+  | BreadboardRailEndpoint
+  | LooseEndEndpoint;
+
+export type CircuitWire = {
+  id: string;
+  fromEndpointId: string;
+  toEndpointId: string;
+  color: string;
+  controlPoints: CircuitPoint[];
+};
+
+export type CircuitNet = {
+  id: string;
+  label?: string;
+  electrical?: ElectricalDescriptor;
+  endpoints: CircuitEndpoint[];
+  wires: CircuitWire[];
+};
+
+/** @deprecated Version 2 projects use CircuitNet endpoints. */
 export type CircuitConnection = {
   id: string;
   componentId: string;

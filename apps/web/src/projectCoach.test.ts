@@ -49,6 +49,55 @@ describe("collectProjectCoach", () => {
     expect(result.steps.find((step) => step.id === "blocks")?.state).toBe("next");
   });
 
+  it("keeps a blank project on the beginner sequence even when compile setup is ready", () => {
+    const blank = coach({
+      uploadReadiness: readiness({
+        readyToCompile: true,
+        blockedCount: 0,
+        warningCount: 1,
+        detail: "Compile is ready; choose a USB port to upload."
+      })
+    });
+
+    expect(blank.nextStep?.id).toBe("hardware");
+    expect(blank.detail).toBe("Next: Add hardware");
+
+    const hardwareOnly = coach({
+      project: project({
+        components: [{ id: "led_1", componentId: "led", label: "LED", pins: { signal: 13 } }]
+      }),
+      uploadReadiness: readiness({
+        readyToCompile: true,
+        blockedCount: 0,
+        warningCount: 1,
+        detail: "Compile is ready; choose a USB port to upload."
+      })
+    });
+
+    expect(hardwareOnly.nextStep?.id).toBe("blocks");
+    expect(hardwareOnly.detail).toBe("Next: Build blocks");
+  });
+
+  it("does not count a blank sketch as programmed just because the board setup is upload-ready", () => {
+    const result = coach({
+      uploadReadiness: readiness({
+        readyToCompile: true,
+        readyToUpload: true,
+        blockedCount: 0,
+        warningCount: 0,
+        detail: "Ready to upload."
+      })
+    });
+
+    expect(result.nextStep?.id).toBe("hardware");
+    expect(result.steps.find((step) => step.id === "upload")).toMatchObject({
+      detail: "Add blocks before compiling or uploading.",
+      state: "next"
+    });
+    expect(result.doneCount).toBe(2);
+    expect(result.progressPercent).toBe(33);
+  });
+
   it("surfaces wiring errors as blocked work", () => {
     const diagnostic: WiringDiagnostic = {
       severity: "error",

@@ -1,4 +1,5 @@
 import type { WiringDiagnostic } from "./wiringDiagnostics";
+import type { LibraryReadiness } from "./libraryReadiness";
 
 export type AgentCliStatus = {
   available: boolean;
@@ -26,6 +27,7 @@ export type UploadReadiness = {
 };
 
 export type UploadReadinessInput = {
+  experience?: "web" | "desktop";
   agentOnline: boolean;
   cliStatus: AgentCliStatus | null;
   packageIndexNeeded: boolean;
@@ -35,7 +37,7 @@ export type UploadReadinessInput = {
   core: string;
   coreReady: boolean;
   selectedPort: string;
-  libraries: string[];
+  libraryReadiness: LibraryReadiness;
   wiringDiagnostics: WiringDiagnostic[];
 };
 
@@ -44,6 +46,7 @@ function trimLabel(value: string) {
 }
 
 export function collectUploadReadiness(input: UploadReadinessInput): UploadReadiness {
+  const isDesktop = input.experience === "desktop";
   const fqbn = trimLabel(input.fqbn);
   const core = trimLabel(input.core);
   const port = trimLabel(input.selectedPort);
@@ -55,29 +58,35 @@ export function collectUploadReadiness(input: UploadReadinessInput): UploadReadi
     input.agentOnline
       ? {
           id: "agent",
-          label: "Local agent",
-          detail: "Connected on this computer.",
+          label: isDesktop ? "Desktop helper" : "Local agent",
+          detail: isDesktop ? "Connected automatically in Arduino Blocks Lab." : "Connected on this computer.",
           state: "ready"
         }
       : {
           id: "agent",
-          label: "Local agent",
-          detail: "Start the desktop agent before compiling or uploading.",
+          label: isDesktop ? "Desktop helper" : "Local agent",
+          detail: isDesktop
+            ? "Reopen Arduino Blocks Lab; its hardware helper starts automatically."
+            : "Start the desktop agent before compiling or uploading.",
           state: "blocked"
         },
     input.agentOnline && input.cliStatus?.available
       ? {
           id: "cli",
-          label: "Arduino CLI",
+          label: isDesktop ? "Included Arduino tool" : "Arduino CLI",
           detail: `Ready through ${input.cliStatus.cli}.`,
           state: "ready"
         }
       : {
           id: "cli",
-          label: "Arduino CLI",
-          detail: input.agentOnline
-            ? input.cliStatus?.error ?? "Checking Arduino CLI status."
-            : "Waiting for the local agent.",
+          label: isDesktop ? "Included Arduino tool" : "Arduino CLI",
+          detail: isDesktop
+            ? input.agentOnline
+              ? "Use Hardware Setup Status to verify the included tools."
+              : "Waiting for Arduino Blocks Lab's hardware helper."
+            : input.agentOnline
+              ? input.cliStatus?.error ?? "Checking Arduino CLI status."
+              : "Waiting for the local agent.",
           state: "blocked"
         },
     fqbn
@@ -134,19 +143,16 @@ export function collectUploadReadiness(input: UploadReadinessInput): UploadReadi
           detail: "Detect and choose the connected board port.",
           state: "blocked"
         },
-    input.libraries.length > 0
-      ? {
-          id: "libraries",
-          label: "Libraries",
-          detail: input.libraries.join(", "),
-          state: "info"
-        }
-      : {
-          id: "libraries",
-          label: "Libraries",
-          detail: "No external libraries needed.",
-          state: "ready"
-        }
+    {
+      id: "libraries",
+      label: "Libraries",
+      detail: input.libraryReadiness.detail,
+      state: input.libraryReadiness.blocksCompile
+        ? "blocked"
+        : input.libraryReadiness.ready
+          ? "ready"
+          : "info"
+    }
   ];
 
   if (wiringErrors.length > 0) {
@@ -182,7 +188,7 @@ export function collectUploadReadiness(input: UploadReadinessInput): UploadReadi
   const blockedCount = items.filter((item) => item.state === "blocked").length;
   const warningCount = items.filter((item) => item.state === "warning").length;
   const packageIndexReady = !input.packageIndexNeeded || input.packageIndexReady;
-  const readyToCompile = input.agentOnline && Boolean(input.cliStatus?.available) && packageIndexReady && Boolean(fqbn) && Boolean(core) && wiringErrors.length === 0;
+  const readyToCompile = input.agentOnline && Boolean(input.cliStatus?.available) && packageIndexReady && Boolean(fqbn) && Boolean(core) && !input.libraryReadiness.blocksCompile && wiringErrors.length === 0;
   const readyToUpload = readyToCompile && Boolean(port);
 
   return {

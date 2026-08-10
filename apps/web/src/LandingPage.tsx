@@ -1,126 +1,151 @@
-import { Cable, CircuitBoard, Code2, Cpu, Gauge, Play, SquareStack } from "lucide-react";
+import {
+  ArrowRight,
+  BookOpen,
+  Cable,
+  CheckCircle2,
+  CircuitBoard,
+  Clock3,
+  Cpu,
+  Gauge,
+  Lightbulb,
+  Play,
+  SquareStack,
+  Upload
+} from "lucide-react";
 
 type Props = {
   boardCount: number;
   componentCount: number;
   lessonCount: number;
   onStart: () => void;
-  onOpenCircuit: () => void;
-  onOpenCode: () => void;
+  onResume?: () => void;
   onOpenLessons: () => void;
 };
 
-export default function LandingPage({ boardCount, componentCount, lessonCount, onStart, onOpenCircuit, onOpenCode, onOpenLessons }: Props) {
+export default function LandingPage({ boardCount, componentCount, lessonCount, onStart, onResume, onOpenLessons }: Props) {
   return (
     <main className="landing-shell">
       <section className="landing-hero" aria-labelledby="landing-title">
-        <nav className="landing-nav" aria-label="Landing navigation">
+        <header className="landing-nav">
           <div className="landing-brand">
             <span className="landing-brand-mark">
-              <Cpu size={22} />
+              <Cpu size={22} aria-hidden="true" />
             </span>
-            <strong>Arduino Blocks Lab</strong>
+            <span>
+              <strong>Arduino Blocks Lab</strong>
+              <small>Build it. Test it. Make it real.</small>
+            </span>
           </div>
-          <button onClick={onStart}>Open workspace</button>
-        </nav>
+        </header>
 
         <div className="landing-hero-layout">
           <div className="landing-hero-copy">
             <span className="landing-kicker">
-              <CircuitBoard size={16} />
-              Classroom-ready Arduino blocks, code, and upload
+              <CircuitBoard size={16} aria-hidden="true" />
+              A beginner-friendly Arduino studio
             </span>
-            <h1 id="landing-title">Arduino Blocks Lab</h1>
+            <h1 id="landing-title">Build your first Arduino, one clear step at a time.</h1>
             <p>
-              Start in blocks, keep code visible the whole time, and upload to a real Uno, Nano, or Mega using your local helper.
+              Snap together the program, follow the wiring, and try it safely in your browser. When it works, send the same sketch to
+              your Arduino.
             </p>
             <div className="landing-actions">
-              <button className="landing-primary" onClick={onStart}>
-                <Play size={18} />
-                Start building
+              {onResume ? (
+                <button type="button" className="landing-primary" onClick={onResume}>
+                  Continue my project
+                  <ArrowRight size={18} aria-hidden="true" />
+                </button>
+              ) : null}
+              <button type="button" className={onResume ? "landing-secondary" : "landing-primary"} onClick={onStart}>
+                <Play size={18} aria-hidden="true" />
+                {onResume ? "Start another project" : "Start with Blink"}
               </button>
-              <button className="landing-secondary" onClick={onOpenCode}>
-                <Code2 size={18} />
-                Open code workspace
+              <button type="button" className="landing-secondary" onClick={onOpenLessons}>
+                <BookOpen size={18} aria-hidden="true" />
+                Browse lessons
               </button>
             </div>
             <ul className="landing-trust-line">
               <li>
-                <Cable size={16} />
-                Real USB upload path through local Arduino CLI
+                <CheckCircle2 size={17} aria-hidden="true" />
+                No extra parts needed for your first project
               </li>
               <li>
-                <CircuitBoard size={16} />
-                Wiring checks before you wire hardware
+                <CheckCircle2 size={17} aria-hidden="true" />
+                Test the real Arduino sketch in your browser
               </li>
               <li>
-                <SquareStack size={16} />
-                Icon blocks, standard blocks, and Arduino C++
+                <CheckCircle2 size={17} aria-hidden="true" />
+                See the generated Arduino C++ whenever you want
               </li>
             </ul>
           </div>
 
-          <div className="landing-workbench" aria-hidden="true">
-            <div className="bench-topline">
-              <span>Blocks</span>
-              <span>Wiring</span>
-              <span>C++</span>
-              <span>Upload</span>
-            </div>
-
-            <div className="bench-surface">
-              <div className="bench-wire wire-a" />
-              <div className="bench-wire wire-b" />
-              <div className="bench-wire wire-c" />
-
-              <div className="bench-board">
-                <div className="bench-usb" />
-                <div className="bench-chip" />
-                <div className="bench-pins top" />
-                <div className="bench-pins bottom" />
-                <strong>UNO</strong>
-                <small>Port ready</small>
+          <aside className="landing-project-preview" aria-label="First project preview">
+            <div className="landing-preview-heading">
+              <div>
+                <span>Recommended first project</span>
+                <h2>Blink the built-in LED</h2>
               </div>
-
-              <div className="bench-blocks">
-                <span className="block-chip blue">when loop runs</span>
-                <span className="block-chip green">set LED 13 high</span>
-                <span className="block-chip amber">wait 500 ms</span>
-                <span className="block-chip coral">set LED 13 low</span>
-              </div>
-
-              <pre className="bench-code">
-                <span>void loop() {"{"}</span>
-                <span>  digitalWrite(13, HIGH);</span>
-                <span>  delay(500);</span>
-                <span>  digitalWrite(13, LOW);</span>
-                <span>{"}"}</span>
-              </pre>
-
-              <div className="bench-breadboard">
-                <span />
-                <span />
-                <span />
-                <span />
-                <span />
-                <span />
-                <strong>LED + resistor</strong>
-              </div>
+              <span className="landing-preview-time">
+                <Clock3 size={16} aria-hidden="true" />
+                About 10 minutes
+              </span>
             </div>
-
-            <div className="bench-checks">
-              <span>Pin 13 mapped</span>
-              <span>No missing libraries</span>
-              <span>Ready to compile</span>
+            <div className="landing-preview-board">
+              <span className="landing-preview-board-icon">
+                <Cpu size={24} aria-hidden="true" />
+              </span>
+              <span>
+                <strong>Arduino Uno</strong>
+                <small>Uses the built-in LED on pin 13</small>
+              </span>
             </div>
-          </div>
+            <ol className="landing-preview-steps">
+              <li>
+                <span>1</span>
+                <div>
+                  <strong>Build the pattern</strong>
+                  <small>LED on, wait, LED off, wait.</small>
+                </div>
+              </li>
+              <li>
+                <span>2</span>
+                <div>
+                  <strong>Check pin 13</strong>
+                  <small>No breadboard or loose wires needed.</small>
+                </div>
+              </li>
+              <li>
+                <span>3</span>
+                <div>
+                  <strong>Watch it blink</strong>
+                  <small>Run the exact sketch in the virtual Uno.</small>
+                </div>
+              </li>
+              <li>
+                <span>4</span>
+                <div>
+                  <strong>Send it to your board</strong>
+                  <small>Upload only after the test passes.</small>
+                </div>
+              </li>
+            </ol>
+            <div className="landing-preview-note">
+              <Lightbulb size={18} aria-hidden="true" />
+              <span>
+                <strong>You will know it worked</strong>
+                <small>The small “L” light turns on and off every second.</small>
+              </span>
+            </div>
+          </aside>
         </div>
       </section>
 
-      <section className="landing-band" aria-label="Project entry points">
+      <section className="landing-band" aria-labelledby="landing-path-title">
         <div className="landing-band-heading">
-          <span>Choose a station</span>
-          <strong>Move from first lesson to real uploads in one smooth path.</strong>
+          <span>Your project stays together</span>
+          <h2 id="landing-path-title">Move from idea to a working board without losing your place.</h2>
         </div>
         <div className="landing-stat-row">
           <span>
@@ -136,28 +161,24 @@ export default function LandingPage({ boardCount, componentCount, lessonCount, o
             lessons
           </span>
         </div>
-        <div className="landing-entry-grid">
-          <button onClick={onStart}>
-            <SquareStack size={22} />
-            <strong>Blocks</strong>
-            <span>Build with beginner-friendly programming blocks.</span>
-          </button>
-          <button onClick={onOpenCode}>
-            <Code2 size={22} />
-            <strong>Arduino C++</strong>
-            <span>Inspect and copy live generated code for uploads.</span>
-          </button>
-          <button onClick={onOpenCircuit}>
-            <CircuitBoard size={22} />
-            <strong>Circuit Studio</strong>
-            <span>View wiring, detect issues, and get setup guidance.</span>
-          </button>
-          <button onClick={onOpenLessons}>
-            <Gauge size={22} />
-            <strong>Lessons</strong>
-            <span>Follow guided missions from beginner to advanced.</span>
-          </button>
-        </div>
+        <ol className="landing-trust-line" aria-label="Project workflow">
+          <li>
+            <SquareStack size={18} aria-hidden="true" />
+            <span><strong>1. Build.</strong> Create the program with friendly icon blocks or standard blocks.</span>
+          </li>
+          <li>
+            <Cable size={18} aria-hidden="true" />
+            <span><strong>2. Wire.</strong> Follow the circuit and fix any connection warnings.</span>
+          </li>
+          <li>
+            <Gauge size={18} aria-hidden="true" />
+            <span><strong>3. Test.</strong> Try the sketch in the browser and see the expected result.</span>
+          </li>
+          <li>
+            <Upload size={18} aria-hidden="true" />
+            <span><strong>4. Upload.</strong> Connect your Arduino with a USB data cable and send the tested sketch.</span>
+          </li>
+        </ol>
       </section>
     </main>
   );

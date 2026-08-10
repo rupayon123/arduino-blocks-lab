@@ -16,6 +16,7 @@ export type ConnectionDoctorReport = {
 };
 
 export type ConnectionDoctorInput = {
+  experience?: "web" | "desktop";
   agentOnline: boolean;
   cliStatus: AgentCliStatus | null;
   packageIndexNeeded: boolean;
@@ -64,6 +65,7 @@ function report(input: ConnectionDoctorReport): ConnectionDoctorReport {
 }
 
 export function collectConnectionDoctor(input: ConnectionDoctorInput): ConnectionDoctorReport {
+  const isDesktop = input.experience === "desktop";
   const messages = recentText(input.recentMessages);
   const normalizedMessages = messages.toLowerCase();
   const wiringErrors = input.wiringDiagnostics.filter((diagnostic) => diagnostic.severity === "error");
@@ -75,6 +77,16 @@ export function collectConnectionDoctor(input: ConnectionDoctorInput): Connectio
   const hasPort = hasValue(input.selectedPort);
 
   if (!input.agentOnline) {
+    if (isDesktop) {
+      return report({
+        severity: "blocked",
+        title: "Desktop hardware helper is offline",
+        summary: "Arduino Blocks Lab could not reach its included hardware helper.",
+        fix: "Reopen Arduino Blocks Lab, then check Hardware Setup Status.",
+        action: "open-setup",
+        actionLabel: "Hardware setup"
+      });
+    }
     return report({
       severity: "blocked",
       title: "Start the Arduino helper",
@@ -87,6 +99,16 @@ export function collectConnectionDoctor(input: ConnectionDoctorInput): Connectio
   }
 
   if (!input.cliStatus?.available) {
+    if (isDesktop) {
+      return report({
+        severity: "blocked",
+        title: "Included Arduino tools need attention",
+        summary: "The desktop hardware helper answered, but the included Arduino tools could not be verified.",
+        fix: "Reopen Arduino Blocks Lab, then check Hardware Setup Status.",
+        action: "open-setup",
+        actionLabel: "Hardware setup"
+      });
+    }
     return report({
       severity: "blocked",
       title: "Arduino CLI needs attention",

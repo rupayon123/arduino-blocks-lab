@@ -1,16 +1,24 @@
-import type { BoardDefinition, ComponentDefinition, ProgramStep, ProjectDocument } from "@abl/block-schema";
+import type {
+  BoardDefinition,
+  ComponentDefinition,
+  ComponentVisualDescriptor,
+  ProgramStep,
+  ProjectDocument
+} from "@abl/block-schema";
 import type { WiringDiagnostic } from "./wiringDiagnostics";
 import type { WiringCanvasConnection, WiringCanvasModel, WiringCanvasPinKind, WiringCanvasStatus } from "./wiringCanvas";
-import { unsupportedWokwiComponents } from "./wokwiExport";
+import { unsupportedWokwiBoard, unsupportedWokwiComponents } from "./wokwiExport";
 
 export type CircuitStudioStepState = "done" | "next" | "warning" | "blocked";
 export type CircuitStudioEventTone = "output" | "input" | "motion" | "display" | "serial" | "wait";
 
 export type CircuitStudioPlacement = {
   id: string;
+  componentId: string;
   label: string;
   name: string;
   category: ComponentDefinition["category"] | "unknown";
+  visual?: ComponentVisualDescriptor;
   x: number;
   y: number;
   accent: string;
@@ -233,9 +241,11 @@ function createPlacements(project: ProjectDocument, definitions: ComponentDefini
     if (custom && Number.isFinite(custom.x) && Number.isFinite(custom.y)) {
       return {
         id: component.id,
+        componentId: component.componentId,
         label: component.label,
         name: definition?.name ?? component.componentId,
         category,
+        visual: definition?.visual,
         x: custom.x,
         y: custom.y,
         accent: categoryAccents[category],
@@ -247,9 +257,11 @@ function createPlacements(project: ProjectDocument, definitions: ComponentDefini
     const row = Math.floor(index / 4);
     return {
       id: component.id,
+      componentId: component.componentId,
       label: component.label,
       name: definition?.name ?? component.componentId,
       category,
+      visual: definition?.visual,
       x: 54 + column * 10,
       y: 24 + row * 17 + (column % 2) * 3,
       accent: categoryAccents[category],
@@ -1056,6 +1068,7 @@ function simulatorCoveragePercent(project: ProjectDocument, supportedParts: numb
 
 function createSimulatorPlan(input: CircuitStudioInput, benchTests: CircuitStudioBenchTest[]): CircuitStudioSimulatorPlan {
   const unsupportedParts = unsupportedWokwiComponents(input.project, input.definitions);
+  const unsupportedBoard = unsupportedWokwiBoard(input.project);
   const supportedParts = Math.max(0, input.project.components.length - unsupportedParts.length);
   const errors = input.wiringDiagnostics.filter((diagnostic) => diagnostic.severity === "error");
   const warnings = input.wiringDiagnostics.filter((diagnostic) => diagnostic.severity === "warning");
@@ -1073,7 +1086,14 @@ function createSimulatorPlan(input: CircuitStudioInput, benchTests: CircuitStudi
     });
   }
 
-  if (supportedParts > 0) {
+  if (unsupportedBoard) {
+    items.push({
+      id: "wokwi-board",
+      tone: "partial",
+      title: "Choose a supported export board",
+      detail: `${unsupportedBoard} cannot be exported to Wokwi. Use Uno, Nano, or Mega, or continue with the built-in bench tests.`
+    });
+  } else if (supportedParts > 0) {
     items.push({
       id: "wokwi-export",
       tone: unsupportedParts.length > 0 ? "partial" : "ready",
@@ -1127,7 +1147,7 @@ function createSimulatorPlan(input: CircuitStudioInput, benchTests: CircuitStudi
   const tone: CircuitStudioSimulatorTone =
     errors.length > 0
       ? "blocked"
-      : !hasHardware || !hasBehavior || unsupportedParts.length > 0 || warnings.length > 0 || benchTests.length === 0
+      : !hasHardware || !hasBehavior || Boolean(unsupportedBoard) || unsupportedParts.length > 0 || warnings.length > 0 || benchTests.length === 0
         ? "partial"
         : "ready";
 

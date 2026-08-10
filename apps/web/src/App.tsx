@@ -1,11 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Editor from "@monaco-editor/react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode
+} from "react";
 import JSZip from "jszip";
 import {
   Cable,
   CheckCircle2,
   CircuitBoard,
-  Clipboard,
   Code2,
   Cpu,
   Download,
@@ -37,7 +45,6 @@ import {
   Terminal,
   Trash2,
   Upload,
-  X,
   AlertTriangle
 } from "lucide-react";
 import type {
@@ -46,6 +53,8 @@ import type {
   ComponentInstance,
   ExtensionManifest,
   CircuitConnection,
+  CircuitEndpoint,
+  CircuitWire,
   BoardDefinition,
   PinAssignment,
   PinValue,
@@ -61,14 +70,12 @@ import {
   starterProjects
 } from "@abl/catalog";
 import { generateSketch } from "@abl/codegen";
-import BlocklyWorkspace from "./BlocklyWorkspace";
 import LandingPage from "./LandingPage";
 import { AGENT_STATUS_URL, agentHealth, agentRpc, openAgentEvents } from "./agentClient";
 import { projectToBlocklyXml } from "./projectXml";
 import { collectWiringDiagnostics } from "./wiringDiagnostics";
-import { createWokwiDiagram, unsupportedWokwiComponents } from "./wokwiExport";
-import { importedPackFromManifest, parseStoredExtensionPacks, serializeExtensionPacks, type ImportedExtensionPack } from "./extensionPacks";
-import { parseStoredProject, serializeProject } from "./projectStorage";
+import { createWokwiDiagram, unsupportedWokwiBoard, unsupportedWokwiComponents } from "./wokwiExport";
+import { importedPackFromManifest, serializeExtensionPacks, type ImportedExtensionPack } from "./extensionPacks";
 import { collectUploadReadiness, type AgentCliStatus, type UploadChecklistState } from "./uploadReadiness";
 import { appendSerialLineEnding, commonBaudRates, lineEndingLabel, normalizeBaudRate, type SerialLineEnding } from "./serialConsole";
 import { autoAssignProjectPins, collectBoardPinUsage } from "./pinPlanner";
@@ -79,12 +86,30 @@ import { createBuildGuide } from "./buildGuide";
 import { normalizePackUrl } from "./packUrls";
 import { parsePackGallery, resolveGalleryPackUrl, type PackGalleryEntry } from "./packGallery";
 import { createWiringCanvasModel } from "./wiringCanvas";
-import { nextThemePreference, parseThemePreference, type ThemePreference } from "./theme";
+import { nextThemePreference, type ThemePreference } from "./theme";
 import { createCircuitStudioModel } from "./circuitStudio";
-import { createCircuitRuntime, type CircuitRuntimeController, type CircuitRuntimeSnapshot } from "./circuitRuntime";
-import CircuitStudioPanel from "./CircuitStudioPanel";
+import type { CircuitRuntimeSnapshot } from "./circuitRuntime";
 import IconBlocksPanel from "./IconBlocksPanel";
+import WorkspaceFlowNav from "./WorkspaceFlowNav";
+import { browserPlatform } from "./platform/browserPlatform";
+import type { AppPlatform } from "./platform/contracts";
+import { OrderedProjectStore, StorageProjectStore, type ProjectStore } from "./platform/projectStore";
+import {
+  extensionPacksStorageKey,
+  missionProgressStorageKey,
+  themePreferenceStorageKey
+} from "./platform/appPreferences";
+import {
+  createWorkspaceFlow,
+  navigateWorkspaceStep,
+  openAuxiliaryView,
+  workspaceStepLabels,
+  type AuxiliaryView,
+  type WorkspaceStep
+} from "./workspaceFlow";
 import { coreFromFqbn } from "./arduinoCore";
+import { boardInputsFromConnections, resolveRuntimeBoardInputValues } from "./boardInputs";
+import { boardForFqbn, fqbnForBoard, resolveBoardTarget } from "./boardTarget";
 import {
   packageIndexPresetForCore,
   parsePackageIndexInput,
@@ -94,28 +119,245 @@ import {
 import { createProjectIdeaMatches, type ProjectIdea } from "./ideaBuilder";
 import { createLessonGuide, lessonActionLabel, lessonLevelLabel } from "./lessonGuide";
 import { collectDeviceWorkflow, type DeviceWorkflowAction, type DeviceWorkflowRunState, type DeviceWorkflowStepState } from "./deviceWorkflow";
-import { agentSetupDocsUrl, agentSetupPlatforms, createAgentSetupScript, getAgentSetupSteps, type AgentSetupPlatform } from "./agentSetup";
+import type { AgentSetupPlatform } from "./agentSetup";
 import { collectConnectionDoctor, type ConnectionDoctorAction, type ConnectionDoctorSeverity } from "./connectionDoctor";
 import { collectWiringRepairPlan, type WiringRepairTone } from "./wiringRepair";
 import { createMissionProgression, missionStatusLabel } from "./missionProgression";
 import { createUnitPlan, createUnitPlanMarkdown, unitPlanFilename } from "./unitPlan";
+import { migrateProjectToCurrentVersion, synchronizeLegacyWiringToNets } from "./projectStorage";
+import {
+  addCircuitComponent,
+  addCircuitWire,
+  commitCircuitHistory,
+  createCircuitHistory,
+  deleteCircuitComponent,
+  deleteCircuitWire,
+  duplicateCircuitComponent,
+  moveCircuitComponent,
+  reconnectCircuitWire,
+  redoCircuitHistory,
+  rotateCircuitComponent,
+  undoCircuitHistory,
+  updateCircuitWire,
+  type CircuitHistory
+} from "./circuitDocument";
+import type { SelectedCircuitWire } from "./CircuitLabCanvas";
+import { useSimulationRuntime } from "./useSimulationRuntime";
+import type { SimulationSessionConfig } from "./simulation";
+import { useCompiledFirmwareRuntime } from "./useCompiledFirmwareRuntime";
+import { isExactFirmwareExecutionProven } from "./exactFirmwareEligibility";
+import NewProjectDialog, { type NewProjectStarter } from "./NewProjectDialog";
+import AgentSetupDialog from "./AgentSetupDialog";
+import { createBlankProject } from "./newProject";
+import {
+  chooseRecognizedPort,
+  detectedPortsMessage,
+  parseDetectedPorts,
+  type DetectedPort
+} from "./detectedPorts";
+import {
+  UploadFault,
+  uploadFirmwareArtifact,
+  type FirmwareUploadReceipt
+} from "./firmwareUploadAdapter";
+import { describeLocalAgentCompiler, type LocalAgentCompilerCapabilities } from "./compilerAdapter";
+import {
+  DESKTOP_SETUP_RPC_TIMEOUT_MS,
+  DESKTOP_UNO_CORE,
+  DESKTOP_UNO_FQBN,
+  hasExactDesktopArduinoLibraries,
+  hasExactDesktopArduinoUnoProfile,
+  isDesktopAppUrl,
+  prepareDesktopArduinoUno
+} from "./desktopArduinoSetup";
+import {
+  collectLibraryReadiness,
+  exactCompilerLibraries,
+  normalizeLibraryRequirements,
+  type LibraryDiscoveryState
+} from "./libraryReadiness";
+
+const BlocklyWorkspace = lazy(() => import("./BlocklyWorkspace"));
+const CircuitStudioPanel = lazy(() => import("./CircuitStudioPanel"));
+const CodeEditor = lazy(() => import("./LocalCodeEditor"));
 
 type Mode = "blocks" | "code" | "circuit" | "lessons";
-type CodeView = "cpp" | "python" | "javascript";
+export type CodeView = "cpp" | "python" | "javascript";
 type ProjectStyle = "icon" | "blocks" | "code";
+type SimulationEngine = "quick" | "firmware";
 
-type StarterCard = {
-  id: string;
-  tag: string;
-  goal: string;
-  project: ProjectDocument;
+type WorkspaceMoreMenuProps = {
+  onGeneratedCode: () => void;
+  onLessons: () => void;
+  onDownloadSketch: () => void;
+  onBuildGuide: () => void;
+  onWokwiExport: () => void;
+  onHardwarePacks: () => void;
 };
 
-type DetectedPort = {
-  address: string;
-  label: string;
-  fqbn?: string;
+export function WorkspaceMoreMenu({
+  onGeneratedCode,
+  onLessons,
+  onDownloadSketch,
+  onBuildGuide,
+  onWokwiExport,
+  onHardwarePacks
+}: WorkspaceMoreMenuProps) {
+  const detailsRef = useRef<HTMLDetailsElement | null>(null);
+  const summaryRef = useRef<HTMLElement | null>(null);
+
+  function runAction(action: () => void) {
+    if (detailsRef.current) {
+      detailsRef.current.open = false;
+      const scrollContainer = detailsRef.current.parentElement;
+      if (scrollContainer) scrollContainer.scrollTop = 0;
+    }
+    summaryRef.current?.focus({ preventScroll: true });
+    action();
+  }
+
+  return (
+    <details className="more-menu" ref={detailsRef}>
+      <summary ref={summaryRef}>More</summary>
+      <div className="more-menu-popover">
+        <button type="button" onClick={() => runAction(onGeneratedCode)}>
+          <Code2 size={16} aria-hidden="true" />
+          Generated code
+        </button>
+        <button type="button" onClick={() => runAction(onLessons)}>
+          <Gauge size={16} aria-hidden="true" />
+          Lessons
+        </button>
+        <button type="button" onClick={() => runAction(onDownloadSketch)}>
+          <Download size={16} aria-hidden="true" />
+          Download sketch
+        </button>
+        <button type="button" onClick={() => runAction(onBuildGuide)}>
+          <FileText size={16} aria-hidden="true" />
+          Build guide
+        </button>
+        <button type="button" onClick={() => runAction(onWokwiExport)}>
+          <Globe2 size={16} aria-hidden="true" />
+          Wokwi export
+        </button>
+        <button type="button" onClick={() => runAction(onHardwarePacks)}>
+          <PackagePlus size={16} aria-hidden="true" />
+          Hardware packs
+        </button>
+      </div>
+    </details>
+  );
+}
+
+const codeViewOptions: Array<{ id: CodeView; label: string }> = [
+  { id: "cpp", label: "Arduino C++" },
+  { id: "python", label: "Python Preview" },
+  { id: "javascript", label: "JavaScript Preview" }
+];
+
+type CodeViewTabsProps = {
+  selected: CodeView;
+  onChange: (view: CodeView) => void;
+  children: ReactNode;
 };
+
+export function CodeViewTabs({ selected, onChange, children }: CodeViewTabsProps) {
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  function handleKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
+    let nextIndex: number | undefined;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIndex = (index + 1) % codeViewOptions.length;
+    if (event.key === "ArrowLeft" || event.key === "ArrowUp") nextIndex = (index - 1 + codeViewOptions.length) % codeViewOptions.length;
+    if (event.key === "Home") nextIndex = 0;
+    if (event.key === "End") nextIndex = codeViewOptions.length - 1;
+    if (nextIndex === undefined) return;
+
+    event.preventDefault();
+    onChange(codeViewOptions[nextIndex]!.id);
+    tabRefs.current[nextIndex]?.focus();
+  }
+
+  return (
+    <>
+      <div className="code-view-tabs" role="tablist" aria-label="Code language views">
+        {codeViewOptions.map((option, index) => {
+          const active = selected === option.id;
+          return (
+            <button
+              ref={(element) => {
+                tabRefs.current[index] = element;
+              }}
+              className={active ? "active" : ""}
+              id={`code-view-tab-${option.id}`}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              aria-controls="code-view-panel"
+              tabIndex={active ? 0 : -1}
+              key={option.id}
+              onClick={() => onChange(option.id)}
+              onKeyDown={(event) => handleKeyDown(event, index)}
+            >
+              {option.label}
+            </button>
+          );
+        })}
+      </div>
+      <div
+        className="code-view-panel"
+        id="code-view-panel"
+        role="tabpanel"
+        aria-labelledby={`code-view-tab-${selected}`}
+      >
+        {children}
+      </div>
+    </>
+  );
+}
+
+type BoardTargetSearchInputProps = {
+  value: string;
+  onChange: (value: string) => void;
+};
+
+export function BoardTargetSearchInput({ value, onChange }: BoardTargetSearchInputProps) {
+  return (
+    <input
+      aria-label="Search Arduino board targets"
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      placeholder="Search boards, e.g. nano esp32 mega"
+    />
+  );
+}
+
+export function componentPinAccessibleName(componentLabel: string, pinLabel: string) {
+  return `${componentLabel}: ${pinLabel} pin setting`;
+}
+
+export function boardConnectionPinAccessibleName(componentLabel: string, pinLabel: string) {
+  return `Board pin for ${componentLabel}: ${pinLabel}`;
+}
+
+type AutosaveStatusProps = {
+  error: string | null;
+  savedAt: Date | null;
+};
+
+export function AutosaveStatus({ error, savedAt }: AutosaveStatusProps) {
+  return (
+    <span className={`autosave-status${error ? " has-error warning" : ""}`} role="status" aria-live="polite" aria-atomic="true">
+      {error ? <AlertTriangle size={16} aria-hidden="true" /> : <Save size={16} aria-hidden="true" />}
+      {error
+        ? `Autosave needs attention: ${error}`
+        : savedAt
+          ? `Autosaved ${savedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
+          : "Autosave ready"}
+    </span>
+  );
+}
+
+type StarterCard = NewProjectStarter;
 
 type BoardTarget = {
   fqbn: string;
@@ -128,11 +370,6 @@ type PackageIndexResponse = {
   alreadyConfigured?: string[];
   configured?: string[];
 };
-
-const missionProgressKey = "abl.missionProgress.v1";
-const extensionPacksKey = "abl.extensionPacks.v1";
-const currentProjectKey = "abl.currentProject.v1";
-const themePreferenceKey = "abl.themePreference.v1";
 
 const projectStyleOptions: Array<{
   id: ProjectStyle;
@@ -160,7 +397,9 @@ const projectStyleOptions: Array<{
   }
 ];
 
-const ignoredPinKeys = new Set(["ground", "power", "type", "address", "count", "columns", "rows", "width", "height"]);
+const buildStyleOptions = projectStyleOptions.filter((option) => option.id !== "code");
+
+const ignoredPinKeys = new Set(["ground", "power", "type", "address", "count", "columns", "rows", "width", "height", "resistance"]);
 
 function boardPinFromValue(pinValue: unknown): string | null {
   if (typeof pinValue === "boolean" || pinValue === undefined || pinValue === null) return null;
@@ -203,7 +442,7 @@ function mergeProjectWiring(project: ProjectDocument): ProjectDocument {
   const knownLayers = new Set(["board", "breadboard", "three-d"] as const);
   const componentPlacementById = new Map(project.componentPlacement?.map((placement) => [placement.componentId, placement]));
 
-  return {
+  const merged: ProjectDocument = {
     ...project,
     pinAssignments,
     connections: pinAssignments.map((assignment, index) => ({
@@ -223,20 +462,45 @@ function mergeProjectWiring(project: ProjectDocument): ProjectDocument {
         };
       }
       return {
+        ...existing,
         componentId: component.id,
         x: existing.x,
         y: existing.y,
         rotation: existing.rotation ?? 0,
-        layer: knownLayers.has(existing.layer ?? "board") ? existing.layer ?? "board" : "board"
+        layer: knownLayers.has(existing.layer ?? "board") ? existing.layer ?? "board" : "board",
+        orientation: existing.orientation
+          ? {
+              ...existing.orientation,
+              rotation: existing.orientation.rotation ?? existing.rotation ?? 0
+            }
+          : undefined,
+        label: existing.label
+          ? {
+              ...existing.label,
+              offset: existing.label.offset ? { ...existing.label.offset } : undefined
+            }
+          : undefined
       };
     })
   };
+
+  return synchronizeLegacyWiringToNets(migrateProjectToCurrentVersion(merged));
 }
 
 function cloneProject(project: ProjectDocument): ProjectDocument {
   const cloned = JSON.parse(JSON.stringify(project)) as ProjectDocument;
   cloned.blocksXml = cloned.blocksXml ?? projectToBlocklyXml(cloned);
   return cloned;
+}
+
+let fallbackCircuitId = 0;
+
+function makeCircuitEditorId(prefix: string) {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  fallbackCircuitId += 1;
+  return `${prefix}-${Date.now()}-${fallbackCircuitId}`;
 }
 
 function byCategory(components: ComponentDefinition[], category: ComponentDefinition["category"]) {
@@ -251,37 +515,8 @@ function boardName(boardId: string, catalog: Catalog) {
   return catalog.boards.find((board) => board.id === boardId)?.name ?? boardId;
 }
 
-function libraryNames(project: ProjectDocument, catalog: Catalog) {
-  return generateSketch(project, catalog).libraries.map((library) => library.installName ?? library.name);
-}
-
 function targetLabel(boardId: string, fqbn: string, catalog: Catalog) {
   return fqbn.trim() || catalog.boards.find((board) => board.id === boardId)?.fqbn || boardId;
-}
-
-function flattenPorts(data: unknown): DetectedPort[] {
-  const root = data as { detected_ports?: unknown[] } | unknown[];
-  const list = Array.isArray(root) ? root : Array.isArray(root?.detected_ports) ? root.detected_ports : [];
-  const mapped: Array<DetectedPort | null> = list
-    .map((entry) => {
-      const item = entry as {
-        address?: string;
-        port?: { address?: string; label?: string };
-        label?: string;
-        protocol_label?: string;
-        boards?: Array<{ name?: string; fqbn?: string }>;
-      };
-      const address = item.address ?? item.port?.address;
-      if (!address) return null;
-      const board = item.boards?.[0];
-      const detected: DetectedPort = {
-        address,
-        label: board?.name ?? item.label ?? item.port?.label ?? item.protocol_label ?? address
-      };
-      if (board?.fqbn) detected.fqbn = board.fqbn;
-      return detected;
-    })
-  return mapped.filter((port): port is DetectedPort => port !== null);
 }
 
 function flattenBoardTargets(data: unknown): BoardTarget[] {
@@ -317,49 +552,6 @@ function flattenBoardTargets(data: unknown): BoardTarget[] {
       return true;
     })
     .slice(0, 80);
-}
-
-function normalizeBoardPin(value: string) {
-  return value.trim().toUpperCase().replace(/^D(\d+)$/i, "$1");
-}
-
-function isPowerPin(pin: string) {
-  const upper = pin.toUpperCase();
-  return upper === "GND" || upper === "5V" || upper === "3V3" || upper === "3.3V" || upper === "VIN";
-}
-
-function boardInputsFromConnections(project: ProjectDocument, components: ComponentInstance[]) {
-  const seen = new Set<string>();
-  const componentNames = new Map(components.map((instance) => [instance.id, instance.label]));
-
-  const base = project.connections && project.connections.length > 0 ? project.connections : project.pinAssignments ?? [];
-  return base
-    .map((assignment) => ({
-      pin: normalizeBoardPin(assignment.boardPin),
-      componentId: assignment.componentId,
-      componentLabel: componentNames.get(assignment.componentId) ?? assignment.componentId,
-      pinName: assignment.pin
-    }))
-    .filter((entry) => !isPowerPin(entry.pin) && entry.pin)
-    .filter((entry) => {
-      if (seen.has(entry.pin)) return false;
-      seen.add(entry.pin);
-      return true;
-    });
-}
-
-
-function saveBlob(filename: string, contents: string | Blob, type: string) {
-  const blob = contents instanceof Blob ? contents : new Blob([contents], { type });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.style.display = "none";
-  document.body.append(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function coercePinValue(value: string) {
@@ -402,46 +594,18 @@ function boardPinOptions(board: BoardDefinition | undefined) {
   ).filter((value) => value.length > 0);
 }
 
-function loadMissionProgress(): Record<string, boolean> {
-  try {
-    const raw = window.localStorage.getItem(missionProgressKey);
-    return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
-  } catch {
-    return {};
-  }
+function loadSharedProject(platform: AppPlatform): ProjectDocument | undefined {
+  return projectFromShareHash(platform.navigation.currentHash());
 }
 
-function loadExtensionPacks(): ImportedExtensionPack[] {
-  return parseStoredExtensionPacks(window.localStorage.getItem(extensionPacksKey));
-}
-
-function loadCurrentProject(): ProjectDocument | undefined {
-  try {
-    return parseStoredProject(window.localStorage.getItem(currentProjectKey));
-  } catch {
-    return undefined;
-  }
-}
-
-function loadThemePreference(): ThemePreference {
-  try {
-    return parseThemePreference(window.localStorage.getItem(themePreferenceKey));
-  } catch {
-    return "light";
-  }
-}
-
-function loadSharedProject(): ProjectDocument | undefined {
-  return projectFromShareHash(window.location.hash);
-}
-
-function loadInitialProject(): ProjectDocument {
-  const raw = loadSharedProject() ?? loadCurrentProject() ?? starterProjects.blink;
+function loadInitialProject(platform: AppPlatform, storedProject?: ProjectDocument): ProjectDocument {
+  const raw = loadSharedProject(platform) ?? storedProject ?? starterProjects.blink;
   return mergeProjectWiring(cloneProject(raw));
 }
 
-function shouldShowLandingPage() {
-  return window.location.hash !== "#workspace" && !window.location.hash.startsWith(projectShareHashPrefix);
+function shouldShowLandingPage(platform: AppPlatform) {
+  const hash = platform.navigation.currentHash();
+  return hash !== "#workspace" && !hash.startsWith(projectShareHashPrefix);
 }
 
 function learningPreview(project: ProjectDocument, language: Exclude<CodeView, "cpp">, catalog: Catalog): string {
@@ -489,6 +653,12 @@ const starterCards: StarterCard[] = [
     project: starterProjects.blink
   },
   {
+    id: "external-led",
+    tag: "First circuit",
+    goal: "Wire an LED through a safe current-limiting resistor.",
+    project: starterProjects.externalLed
+  },
+  {
     id: "button-led",
     tag: "Input",
     goal: "Wire a button, read it safely, and control an LED.",
@@ -529,6 +699,15 @@ const projectIdeas: ProjectIdea[] = [
     outcome: "Built-in LED turns on and off once per second.",
     keywords: ["blink", "led", "light", "first", "starter", "hello"],
     project: starterProjects.blink
+  },
+  {
+    id: "external-led",
+    title: "Breadboard light",
+    tag: "First circuit",
+    prompt: "I want to wire my first safe external light.",
+    outcome: "An external LED blinks through a current-limiting resistor.",
+    keywords: ["external", "led", "light", "resistor", "breadboard", "first circuit"],
+    project: starterProjects.externalLed
   },
   {
     id: "button-led",
@@ -577,27 +756,65 @@ const projectIdeas: ProjectIdea[] = [
   }
 ];
 
-export default function App() {
-  const [extensionPacks, setExtensionPacks] = useState<ImportedExtensionPack[]>(loadExtensionPacks);
-  const [project, setProject] = useState<ProjectDocument>(() => cloneProject(loadInitialProject()));
+type AppProps = {
+  platform?: AppPlatform;
+  projectStore?: ProjectStore;
+  initialStoredProject?: ProjectDocument;
+  initialExtensionPacks?: ImportedExtensionPack[];
+  initialMissionProgress?: Record<string, boolean>;
+  initialThemePreference?: ThemePreference;
+  bootstrapWarnings?: string[];
+  initialAutosaveBlocked?: boolean;
+};
+
+export default function App({
+  platform = browserPlatform(),
+  projectStore,
+  initialStoredProject,
+  initialExtensionPacks = [],
+  initialMissionProgress = {},
+  initialThemePreference = "light",
+  bootstrapWarnings = [],
+  initialAutosaveBlocked = false
+}: AppProps) {
+  const activeProjectStore = useMemo(
+    () => projectStore ?? new OrderedProjectStore(new StorageProjectStore(platform.storage)),
+    [platform, projectStore]
+  );
+  const isDesktopApp = useMemo(() => isDesktopAppUrl(platform.navigation.currentUrl()), [platform]);
+  const productExperience = isDesktopApp ? "desktop" : "web";
+  const [extensionPacks, setExtensionPacks] = useState<ImportedExtensionPack[]>(initialExtensionPacks);
+  const [project, setProject] = useState<ProjectDocument>(() => cloneProject(loadInitialProject(platform, initialStoredProject)));
+  const circuitHistoryRef = useRef<CircuitHistory>(createCircuitHistory(project));
+  const [, refreshCircuitHistory] = useState(0);
   const [projectSavedAt, setProjectSavedAt] = useState<Date | null>(null);
-  const [shareStatus, setShareStatus] = useState(() => (loadSharedProject() ? "Shared link loaded" : "Share link ready"));
+  const [projectSaveError, setProjectSaveError] = useState<string | null>(null);
+  const [autosaveBlocked, setAutosaveBlocked] = useState(initialAutosaveBlocked);
+  const [shareStatus, setShareStatus] = useState(() => (loadSharedProject(platform) ? "Shared link loaded" : "Share link ready"));
   const [mode, setMode] = useState<Mode>("blocks");
+  const [workspaceFlow, setWorkspaceFlow] = useState(() => createWorkspaceFlow("build"));
   const [codeView, setCodeView] = useState<CodeView>("cpp");
   const [projectStyle, setProjectStyle] = useState<ProjectStyle>("blocks");
-  const [landingOpen, setLandingOpen] = useState(shouldShowLandingPage);
+  const [landingOpen, setLandingOpen] = useState(() => shouldShowLandingPage(platform));
+  const [hasResumableProject] = useState(() => Boolean(initialStoredProject));
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const closeNewProjectDialog = useCallback(() => setNewProjectOpen(false), []);
   const [newProjectStyle, setNewProjectStyle] = useState<ProjectStyle>("blocks");
   const [agentSetupOpen, setAgentSetupOpen] = useState(false);
+  const closeAgentSetupDialog = useCallback(() => setAgentSetupOpen(false), []);
   const [agentSetupPlatform, setAgentSetupPlatform] = useState<AgentSetupPlatform>("mac");
-  const [themePreference, setThemePreference] = useState<ThemePreference>(loadThemePreference);
+  const [desktopSetupState, setDesktopSetupState] = useState<DeviceWorkflowRunState>("idle");
+  const [desktopSetupMessage, setDesktopSetupMessage] = useState("Ready to check Arduino Uno support.");
+  const [themePreference, setThemePreference] = useState<ThemePreference>(initialThemePreference);
   const [reloadKey, setReloadKey] = useState(() => crypto.randomUUID());
   const [agentOnline, setAgentOnline] = useState(false);
   const [cliStatus, setCliStatus] = useState<AgentCliStatus | null>(null);
-  const [agentLog, setAgentLog] = useState<string[]>(["Agent not checked yet."]);
+  const [agentLog, setAgentLog] = useState<string[]>(() =>
+    bootstrapWarnings.length > 0 ? [...bootstrapWarnings, "Agent not checked yet."] : ["Agent not checked yet."]
+  );
   const [ports, setPorts] = useState<DetectedPort[]>([]);
   const [selectedPort, setSelectedPort] = useState("");
-  const [selectedFqbn, setSelectedFqbn] = useState(defaultBoards[0]?.fqbn ?? "");
+  const [selectedFqbn, setSelectedFqbn] = useState(() => fqbnForBoard(project.boardId, defaultBoards));
   const [boardSearch, setBoardSearch] = useState("");
   const [boardTargets, setBoardTargets] = useState<BoardTarget[]>([]);
   const [configuredPackageIndexes, setConfiguredPackageIndexes] = useState<string[]>([]);
@@ -608,8 +825,18 @@ export default function App() {
   const [coreActionTarget, setCoreActionTarget] = useState("");
   const [coreState, setCoreState] = useState<DeviceWorkflowRunState>("idle");
   const [librariesReady, setLibrariesReady] = useState(true);
+  const [libraryDiscovery, setLibraryDiscovery] = useState<LibraryDiscoveryState>("idle");
+  const [compilerCapabilities, setCompilerCapabilities] = useState<LocalAgentCompilerCapabilities | null>(null);
+  const [libraryDiscoveryError, setLibraryDiscoveryError] = useState("");
+  const [libraryRefreshKey, setLibraryRefreshKey] = useState(0);
   const [compileState, setCompileState] = useState<DeviceWorkflowRunState>("idle");
   const [uploadState, setUploadState] = useState<DeviceWorkflowRunState>("idle");
+  const [firmwareUploadReceipt, setFirmwareUploadReceipt] = useState<FirmwareUploadReceipt | null>(null);
+  const [pendingFirmwareConfirmation, setPendingFirmwareConfirmation] = useState<{
+    url: string;
+    expiresAt: number;
+    artifactHash: string;
+  } | null>(null);
   const [serialOpen, setSerialOpen] = useState(false);
   const [serialBaudRate, setSerialBaudRate] = useState("9600");
   const [serialLineEnding, setSerialLineEnding] = useState<SerialLineEnding>("newline");
@@ -618,32 +845,31 @@ export default function App() {
   const [selectedCategory, setSelectedCategory] = useState<ComponentDefinition["category"]>("output");
   const [componentSearch, setComponentSearch] = useState("");
   const [ideaQuery, setIdeaQuery] = useState("");
-  const [missionProgress, setMissionProgress] = useState<Record<string, boolean>>(loadMissionProgress);
+  const [missionProgress, setMissionProgress] = useState<Record<string, boolean>>(initialMissionProgress);
   const [lessonFocusId, setLessonFocusId] = useState<string | undefined>(undefined);
   const [packUrl, setPackUrl] = useState("");
   const [packUrlBusy, setPackUrlBusy] = useState(false);
   const [packGallery, setPackGallery] = useState<PackGalleryEntry[]>([]);
   const [packGalleryStatus, setPackGalleryStatus] = useState("Loading gallery");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const newProjectButtonRef = useRef<HTMLButtonElement | null>(null);
   const extensionInputRef = useRef<HTMLInputElement | null>(null);
-  const circuitRuntimeRef = useRef<CircuitRuntimeController | null>(null);
-  const simulationIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const [runtimeSnapshot, setRuntimeSnapshot] = useState<CircuitRuntimeSnapshot>(() => ({
-    pinValues: project.simulationState?.pinValues ?? {},
-    componentState: project.simulationState?.componentState ?? {},
-    serialLog: project.simulationState?.serialLog ?? [],
-    running: false,
-    stepIndex: project.simulationState?.stepIndex ?? 0,
-    delayRemainingMs: project.simulationState?.delayRemainingMs ?? 0,
-    warnings: []
-  }));
-  const [simulationRunning, setSimulationRunning] = useState(false);
-  const [simulationSpeedMs, setSimulationSpeedMs] = useState(180);
-  const runtimeInputPins = useMemo(() => boardInputsFromConnections(project, project.components), [project]);
-
+  const stepHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const autosaveVersionRef = useRef(0);
+  const latestProjectRef = useRef<ProjectDocument>(project);
+  const [simulationSpeed, setSimulationSpeed] = useState(1);
+  const [simulationEngine, setSimulationEngine] = useState<SimulationEngine>("quick");
   const activeCatalog = useMemo(() => {
     return extensionPacks.reduce((current, pack) => mergeExtensionManifest(current, pack.manifest).catalog, defaultCatalog);
   }, [extensionPacks]);
+  const runtimeInputPins = useMemo(
+    () => boardInputsFromConnections(project, project.components, activeCatalog.components),
+    [activeCatalog.components, project]
+  );
+  const compiledInitialInputs = useMemo(
+    () => resolveRuntimeBoardInputValues(runtimeInputPins, project.simulationState?.pinValues),
+    [project.simulationState?.pinValues, runtimeInputPins]
+  );
   const installedPackIds = useMemo(() => new Set(extensionPacks.map((pack) => pack.id)), [extensionPacks]);
   const generated = useMemo(() => generateSketch(project, activeCatalog), [project, activeCatalog]);
   const editorCode = codeView === "cpp" ? generated.code : learningPreview(project, codeView, activeCatalog);
@@ -651,6 +877,14 @@ export default function App() {
   const selectedBoard = activeCatalog.boards.find((board) => board.id === project.boardId) ?? activeCatalog.boards[0];
   const boardPinsForWiring = useMemo(() => boardPinOptions(selectedBoard), [selectedBoard]);
   const effectiveFqbn = targetLabel(project.boardId, selectedFqbn, activeCatalog);
+
+  useEffect(() => {
+    setSelectedFqbn((current) => {
+      const matchingBoard = boardForFqbn(current, activeCatalog.boards);
+      if (matchingBoard?.id === project.boardId) return current.trim();
+      return fqbnForBoard(project.boardId, activeCatalog.boards) || current;
+    });
+  }, [activeCatalog.boards, project.boardId]);
   const selectedCoreTarget = useMemo(() => coreFromFqbn(effectiveFqbn), [effectiveFqbn]);
   const selectedCore = selectedCoreTarget?.core ?? "";
   const selectedPackageIndexPreset = useMemo(() => packageIndexPresetForCore(selectedCore), [selectedCore]);
@@ -662,7 +896,23 @@ export default function App() {
   const packageIndexInputUrls = useMemo(() => parsePackageIndexInput(packageIndexInput), [packageIndexInput]);
   const coreReady = Boolean(selectedCore && preparedCores.includes(selectedCore));
   const activeCoreState = selectedCore && coreActionTarget === selectedCore ? coreState : "idle";
-  const externalLibraries = libraryNames(project, activeCatalog);
+  const libraryRequirements = useMemo(() => normalizeLibraryRequirements(generated.libraries), [generated.libraries]);
+  const exactLibraries = useMemo(() => exactCompilerLibraries(libraryRequirements), [libraryRequirements]);
+  const externalLibraries = useMemo(
+    () => libraryRequirements.map((library) => library.version ? `${library.name}@${library.version}` : library.name),
+    [libraryRequirements]
+  );
+  const libraryReadiness = useMemo(
+    () => collectLibraryReadiness({
+      fqbn: effectiveFqbn,
+      dependencies: generated.libraries,
+      discovery: libraryDiscovery,
+      capabilities: compilerCapabilities,
+      discoveryError: libraryDiscoveryError,
+      legacyInstallConfirmed: librariesReady
+    }),
+    [compilerCapabilities, effectiveFqbn, generated.libraries, librariesReady, libraryDiscovery, libraryDiscoveryError]
+  );
   const wiringDiagnostics = useMemo(() => collectWiringDiagnostics(project, selectedBoard, activeCatalog.components), [project, selectedBoard, activeCatalog.components]);
   const wiringRepairPlan = useMemo(() => collectWiringRepairPlan(project, selectedBoard, activeCatalog.components), [project, selectedBoard, activeCatalog.components]);
   const boardPinUsage = useMemo(() => collectBoardPinUsage(project, selectedBoard, activeCatalog.components), [project, selectedBoard, activeCatalog.components]);
@@ -688,131 +938,132 @@ export default function App() {
       }),
     [project.boardId, project.components, project.program, project.connections, project.pinAssignments]
   );
-  useEffect(() => {
-    let cancelled = false;
-    try {
-      const runtime = createCircuitRuntime({
-        project: {
-          components: project.components,
-          program: project.program,
-          pinAssignments: project.pinAssignments,
-          connections: project.connections,
-          simulationState: project.simulationState
-        },
-        definitions: activeCatalog.components,
-        initialState: project.simulationState
-      });
-      if (cancelled) {
-        return;
-      }
-      circuitRuntimeRef.current = runtime;
-      setRuntimeSnapshot(runtime.getSnapshot());
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Could not rebuild circuit simulation runtime.";
-      console.error("Failed to initialize circuit runtime.", error);
-      setRuntimeSnapshot((current) => ({
-        ...current,
-        warnings: [`Circuit simulation unavailable: ${message}`],
-        running: false
-      }));
-      setAgentLog((current) => [`Circuit simulation unavailable: ${message}`, ...current]);
-    }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeCatalog.components, circuitRuntimeSeed, project.boardId, project.components, project.pinAssignments, project.program, project.connections]);
-
-  const stopSimulationLoop = useCallback(() => {
-    if (simulationIntervalRef.current !== null) {
-      clearInterval(simulationIntervalRef.current);
-      simulationIntervalRef.current = null;
-    }
-    setSimulationRunning(false);
-  }, []);
-
-  const runSimulationStep = useCallback(
-    (runtime: CircuitRuntimeController, maxOperations: number, elapsedMs: number) => {
-      const snapshot = runtime.run(maxOperations, elapsedMs);
-      persistRuntimeSnapshot(snapshot);
-      if (snapshot.halted || !snapshot.running || runtime.isStopped()) {
-        stopSimulationLoop();
-      }
-    },
-    [stopSimulationLoop, simulationSpeedMs]
+  const simulationConfig = useMemo<SimulationSessionConfig>(
+    () => ({
+      project: {
+        components: project.components,
+        program: project.program,
+        pinAssignments: project.pinAssignments,
+        connections: project.connections,
+        simulationState: project.simulationState
+      },
+      definitions: activeCatalog.components,
+      initialState: project.simulationState
+    }),
+    [activeCatalog.components, circuitRuntimeSeed]
   );
-
-  const startSimulationLoop = useCallback(() => {
-    const runtime = circuitRuntimeRef.current;
-    if (!runtime) return;
-
-    if (runtime.getSnapshot().halted === "done" || runtime.getSnapshot().halted === "blocked") {
-      runtime.reset();
-      const resetSnapshot = runtime.getSnapshot();
-      persistRuntimeSnapshot(resetSnapshot);
+  const simulationActive = mode === "circuit" && workspaceFlow.step === "test" && workspaceFlow.auxiliaryView === null;
+  const {
+    runtimeSnapshot: behavioralRuntimeSnapshot,
+    diagnostics: behavioralRuntimeDiagnostics,
+    isRunning: behavioralSimulationRunning,
+    run: runBehavioralSimulation,
+    pause: pauseBehavioralSimulation,
+    step: stepBehavioralSimulation,
+    reset: resetBehavioralSimulation,
+    setInput: setBehavioralRuntimeInput
+  } = useSimulationRuntime({
+    config: simulationConfig,
+    runtimeKey: circuitRuntimeSeed,
+    initialInputs: compiledInitialInputs,
+    active: simulationActive && simulationEngine === "quick",
+    speed: simulationSpeed,
+    lifecycle: platform.lifecycle,
+    onPersistSnapshot: persistRuntimeSnapshot,
+    onError: (message) => {
+      setAgentLog((current) => [`Circuit simulation unavailable: ${message}`, ...current].slice(0, 80));
+    },
+    onBackgroundPaused: () => {
+      if (autosaveBlocked) return;
+      void activeProjectStore.save(latestProjectRef.current).catch((error) => {
+        setProjectSaveError(error instanceof Error ? error.message : "Background save failed");
+      });
     }
-
-    runSimulationStep(runtime, 10, simulationSpeedMs);
-    if (runtime.isStopped()) {
-      setSimulationRunning(false);
-      return;
+  });
+  const compiledRuntimeKey = useMemo(
+    () => `${circuitRuntimeSeed}\u0000${effectiveFqbn}\u0000${externalLibraries.join("\u0000")}\u0000${generated.code}`,
+    [circuitRuntimeSeed, effectiveFqbn, externalLibraries, generated.code]
+  );
+  const {
+    artifact: compiledFirmwareArtifact,
+    runtimeSnapshot: compiledRuntimeSnapshot,
+    diagnostics: compiledRuntimeDiagnostics,
+    executionProof: compiledExecutionProof,
+    isRunning: compiledSimulationRunning,
+    prepare: prepareCompiledSimulation,
+    run: runCompiledSimulation,
+    pause: pauseCompiledSimulation,
+    step: stepCompiledSimulation,
+    reset: resetCompiledSimulation,
+    setInput: setCompiledRuntimeInput
+  } = useCompiledFirmwareRuntime({
+    project,
+    source: generated.code,
+    fqbn: effectiveFqbn,
+    libraries: exactLibraries,
+    runtimeKey: compiledRuntimeKey,
+    initialInputs: compiledInitialInputs,
+    active: simulationActive && simulationEngine === "firmware",
+    speed: simulationSpeed,
+    lifecycle: platform.lifecycle,
+    onPersistSnapshot: persistRuntimeSnapshot,
+    onError: (message) => {
+      setAgentLog((current) => [`Compiled firmware simulation unavailable: ${message}`, ...current].slice(0, 80));
     }
-
-    stopSimulationLoop();
-    const speed = Math.max(60, Math.min(1200, simulationSpeedMs));
-    simulationIntervalRef.current = setInterval(() => {
-      const nextRuntime = circuitRuntimeRef.current;
-      if (!nextRuntime || nextRuntime.isStopped()) {
-        stopSimulationLoop();
-        return;
-      }
-      runSimulationStep(nextRuntime, 10, speed);
-    }, speed);
-  }, [runSimulationStep, simulationSpeedMs, stopSimulationLoop]);
+  });
+  const exactFirmwareReady = Boolean(
+    compiledFirmwareArtifact &&
+    compiledRuntimeDiagnostics.artifactHash &&
+    compiledRuntimeDiagnostics.sourceHash === compiledFirmwareArtifact.manifest.sourceHash &&
+    compiledFirmwareArtifact.manifest.fqbn === effectiveFqbn
+  );
+  const exactFirmwareProven = isExactFirmwareExecutionProven({
+    artifact: compiledFirmwareArtifact,
+    artifactHash: compiledRuntimeDiagnostics.artifactHash,
+    sourceHash: compiledRuntimeDiagnostics.sourceHash,
+    fqbn: effectiveFqbn,
+    runtimeKey: compiledRuntimeKey,
+    runtimeStatus: compiledRuntimeDiagnostics.status,
+    executionProof: compiledExecutionProof
+  });
+  const effectiveCompileState: DeviceWorkflowRunState = exactFirmwareReady
+    ? "success"
+    : compiledRuntimeDiagnostics.status === "discovering" || compiledRuntimeDiagnostics.status === "compiling"
+      ? "running"
+      : effectiveFqbn === "arduino:avr:uno" && compiledRuntimeDiagnostics.status === "error"
+        ? "error"
+        : compileState;
 
   useEffect(() => {
-    if (mode !== "circuit") {
-      setSimulationRunning(false);
-      stopSimulationLoop();
-      return;
-    }
-
-    if (!simulationRunning) {
-      stopSimulationLoop();
-      return;
-    }
-
-    startSimulationLoop();
-    return () => {
-      stopSimulationLoop();
-    };
-  }, [mode, simulationRunning, startSimulationLoop, stopSimulationLoop]);
+    setCompileState("idle");
+    setUploadState("idle");
+    setFirmwareUploadReceipt(null);
+    setPendingFirmwareConfirmation(null);
+  }, [compiledRuntimeKey]);
 
   useEffect(() => {
-    return () => {
-      stopSimulationLoop();
-    };
-  }, [stopSimulationLoop]);
-
-  useEffect(() => {
-    if (!simulationRunning) return;
-    if (circuitRuntimeRef.current?.isStopped()) {
-      stopSimulationLoop();
+    if (!exactFirmwareReady) return;
+    setLibrariesReady(true);
+    if (selectedCore) {
+      setCoreActionTarget(selectedCore);
+      setPreparedCores((current) => (current.includes(selectedCore) ? current : [...current, selectedCore]));
+      setCoreState("success");
     }
-  }, [runtimeSnapshot.halted, runtimeSnapshot.running, simulationRunning, stopSimulationLoop]);
+  }, [exactFirmwareReady, selectedCore]);
 
-  const clearSimulationRuntime = useCallback(() => {
-    stopSimulationLoop();
-    const runtime = circuitRuntimeRef.current;
-    if (!runtime) return;
-    runtime.reset();
-    const snapshot = runtime.getSnapshot();
-    persistRuntimeSnapshot(snapshot);
-  }, [stopSimulationLoop]);
+  const runtimeSnapshot = simulationEngine === "firmware" ? compiledRuntimeSnapshot ?? undefined : behavioralRuntimeSnapshot;
+  const runtimeDiagnostics = simulationEngine === "firmware" ? compiledRuntimeDiagnostics : behavioralRuntimeDiagnostics;
+  const simulationRunning = simulationEngine === "firmware" ? compiledSimulationRunning : behavioralSimulationRunning;
+  const runSimulation = simulationEngine === "firmware" ? runCompiledSimulation : runBehavioralSimulation;
+  const pauseSimulation = simulationEngine === "firmware" ? pauseCompiledSimulation : pauseBehavioralSimulation;
+  const stepSimulation = simulationEngine === "firmware" ? stepCompiledSimulation : stepBehavioralSimulation;
+  const resetSimulationRuntime = simulationEngine === "firmware" ? resetCompiledSimulation : resetBehavioralSimulation;
+  const setRuntimeInput = simulationEngine === "firmware" ? setCompiledRuntimeInput : setBehavioralRuntimeInput;
 
   const uploadReadiness = useMemo(
     () =>
       collectUploadReadiness({
+        experience: productExperience,
         agentOnline,
         cliStatus,
         packageIndexNeeded,
@@ -822,7 +1073,7 @@ export default function App() {
         core: selectedCore,
         coreReady,
         selectedPort,
-        libraries: externalLibraries,
+        libraryReadiness,
         wiringDiagnostics
       }),
     [
@@ -830,9 +1081,10 @@ export default function App() {
       cliStatus,
       coreReady,
       effectiveFqbn,
-      externalLibraries,
+      libraryReadiness,
       packageIndexNeeded,
       packageIndexReady,
+      productExperience,
       selectedCore,
       selectedPackageIndexPreset?.label,
       selectedPort,
@@ -842,6 +1094,7 @@ export default function App() {
   const deviceWorkflow = useMemo(
     () =>
       collectDeviceWorkflow({
+        experience: productExperience,
         agentOnline,
         cliStatus,
         packageIndexNeeded,
@@ -853,10 +1106,11 @@ export default function App() {
         coreReady,
         coreState: activeCoreState,
         selectedPort,
-        libraries: externalLibraries,
-        librariesReady,
+        libraryReadiness,
         uploadReadiness,
-        compileState,
+        compileState: effectiveCompileState,
+        firmwareProofRequired: effectiveFqbn === "arduino:avr:uno",
+        firmwareProven: exactFirmwareProven,
         uploadState,
         serialOpen,
         wiringDiagnostics
@@ -864,15 +1118,16 @@ export default function App() {
     [
       agentOnline,
       cliStatus,
-      compileState,
+      effectiveCompileState,
+      exactFirmwareProven,
       coreReady,
       activePackageIndexState,
       activeCoreState,
       effectiveFqbn,
-      externalLibraries,
-      librariesReady,
+      libraryReadiness,
       packageIndexNeeded,
       packageIndexReady,
+      productExperience,
       selectedCore,
       selectedPackageIndexPreset?.label,
       selectedPort,
@@ -885,6 +1140,7 @@ export default function App() {
   const connectionDoctor = useMemo(
     () =>
       collectConnectionDoctor({
+        experience: productExperience,
         agentOnline,
         cliStatus,
         packageIndexNeeded,
@@ -898,9 +1154,9 @@ export default function App() {
         coreState: activeCoreState,
         selectedPort,
         libraries: externalLibraries,
-        librariesReady,
+        librariesReady: libraryReadiness.ready,
         uploadReadiness,
-        compileState,
+        compileState: effectiveCompileState,
         uploadState,
         serialOpen,
         wiringDiagnostics,
@@ -910,16 +1166,17 @@ export default function App() {
       agentLog,
       agentOnline,
       cliStatus,
-      compileState,
+      effectiveCompileState,
       coreReady,
       activePackageIndexState,
       activeCoreState,
       effectiveFqbn,
       externalLibraries,
-      librariesReady,
+      libraryReadiness.ready,
       packageIndexNeeded,
       packageIndexReady,
       packageIndexUrl,
+      productExperience,
       selectedCore,
       selectedPackageIndexPreset?.label,
       selectedPort,
@@ -940,6 +1197,11 @@ export default function App() {
       }),
     [activeCatalog, generated.warnings, project, uploadReadiness, wiringDiagnostics]
   );
+  const desktopUnoProfileReady = hasExactDesktopArduinoUnoProfile(compilerCapabilities);
+  const desktopLibrariesReady =
+    libraryRequirements.length === exactLibraries.length &&
+    hasExactDesktopArduinoLibraries(compilerCapabilities, exactLibraries);
+  const desktopUnoSupportReady = desktopUnoProfileReady && desktopLibrariesReady;
   const readyToMonitor = agentOnline && Boolean(cliStatus?.available) && Boolean(selectedPort.trim());
   const criticalWiringCount = wiringDiagnostics.filter((diagnostic) => diagnostic.severity !== "tip").length;
   const wiringRepairTone: WiringRepairTone = wiringRepairPlan.autoFixAvailable
@@ -959,12 +1221,6 @@ export default function App() {
         : wiringCanvas.summary.warning > 0
           ? `${wiringCanvas.summary.warning} warning${wiringCanvas.summary.warning === 1 ? "" : "s"}`
           : `${wiringCanvas.summary.total} ready`;
-  const activeStyleOption = projectStyleOptions.find((option) => option.id === projectStyle) ?? {
-    id: "blocks",
-    title: "Blocks",
-    kicker: "scratch-style",
-    detail: "Build with text-style blocks and live Arduino C++."
-  };
   const missionProgression = useMemo(() => createMissionProgression(activeCatalog.lessons, missionProgress), [activeCatalog.lessons, missionProgress]);
   const teacherUnitPlan = useMemo(() => createUnitPlan(activeCatalog.lessons, activeCatalog), [activeCatalog]);
   const nextMission = missionProgression.recommended?.lesson ?? activeCatalog.lessons[0];
@@ -972,8 +1228,6 @@ export default function App() {
     activeCatalog.lessons.find((lesson) => lesson.id === (lessonFocusId ?? project.lessonId)) ?? nextMission ?? activeCatalog.lessons[0];
   const focusedMissionItem = focusedLesson ? missionProgression.items.find((item) => item.lesson.id === focusedLesson.id) : undefined;
   const focusedLessonGuide = useMemo(() => (focusedLesson ? createLessonGuide(focusedLesson, activeCatalog) : undefined), [activeCatalog, focusedLesson]);
-  const agentSetupSteps = getAgentSetupSteps(agentSetupPlatform);
-  const agentSetupScript = createAgentSetupScript(agentSetupPlatform);
   const visibleComponents = useMemo(() => {
     const query = componentSearch.trim().toLowerCase();
     const pool = query ? activeCatalog.components : byCategory(activeCatalog.components, selectedCategory);
@@ -1018,72 +1272,26 @@ export default function App() {
   }, [activeCatalog]);
 
   function persistRuntimeSnapshot(snapshot: CircuitRuntimeSnapshot) {
-    setRuntimeSnapshot(snapshot);
+    const simulationState = {
+      pinValues: snapshot.pinValues,
+      componentState: snapshot.componentState,
+      serialLog: snapshot.serialLog,
+      running: snapshot.running,
+      stepIndex: snapshot.stepIndex,
+      delayRemainingMs: snapshot.delayRemainingMs
+    };
+    latestProjectRef.current = {
+      ...latestProjectRef.current,
+      simulationState
+    };
     setProject((current) => ({
       ...current,
-      simulationState: {
-        pinValues: snapshot.pinValues,
-        componentState: snapshot.componentState,
-        serialLog: snapshot.serialLog,
-        running: snapshot.running,
-        stepIndex: snapshot.stepIndex,
-        delayRemainingMs: snapshot.delayRemainingMs
-      }
+      simulationState
     }));
   }
 
-  function setRuntimeInput(pin: string, value: PinValue) {
-    const runtime = circuitRuntimeRef.current;
-    if (!runtime) return;
-    runtime.setInput(pin, value);
-    const snapshot = runtime.getSnapshot();
-    persistRuntimeSnapshot(snapshot);
-  }
-
-  function runSimulation() {
-    const runtime = circuitRuntimeRef.current;
-    if (!runtime) return;
-    const snapshot = runtime.getSnapshot();
-    if (snapshot.halted === "done" || snapshot.halted === "blocked") {
-      runtime.reset();
-      const resetSnapshot = runtime.getSnapshot();
-      persistRuntimeSnapshot(resetSnapshot);
-    }
-    setSimulationRunning(true);
-  }
-
-  function pauseSimulation() {
-    const runtime = circuitRuntimeRef.current;
-    runtime?.pause();
-    stopSimulationLoop();
-    setSimulationRunning(false);
-    if (runtime) {
-      const snapshot = runtime.getSnapshot();
-      persistRuntimeSnapshot(snapshot);
-    }
-  }
-
-  function stepSimulation() {
-    const runtime = circuitRuntimeRef.current;
-    if (!runtime) return;
-    stopSimulationLoop();
-    setSimulationRunning(false);
-    const currentSnapshot = runtime.getSnapshot();
-    if (currentSnapshot.halted === "done" || currentSnapshot.halted === "blocked") {
-      runtime.reset();
-    }
-    const snapshot = runtime.step();
-    persistRuntimeSnapshot(snapshot);
-  }
-
   function resetSimulation() {
-    const runtime = circuitRuntimeRef.current;
-    if (!runtime) return;
-    stopSimulationLoop();
-    setSimulationRunning(false);
-    runtime.reset();
-    const snapshot = runtime.getSnapshot();
-    persistRuntimeSnapshot(snapshot);
+    resetSimulationRuntime();
     setAgentLog((current) => ["Circuit simulation reset.", ...current].slice(0, 80));
   }
   useEffect(() => {
@@ -1093,6 +1301,51 @@ export default function App() {
   useEffect(() => {
     setLibrariesReady(externalLibraries.length === 0);
   }, [externalLibraries]);
+
+  useEffect(() => {
+    if (effectiveFqbn !== DESKTOP_UNO_FQBN) {
+      setLibraryDiscovery("idle");
+      setCompilerCapabilities(null);
+      setLibraryDiscoveryError("");
+      return;
+    }
+    if (!agentOnline || !cliStatus?.available) {
+      setLibraryDiscovery("idle");
+      setCompilerCapabilities(null);
+      setLibraryDiscoveryError("");
+      setPreparedCores((current) => current.filter((core) => core !== DESKTOP_UNO_CORE));
+      return;
+    }
+
+    const controller = new AbortController();
+    setLibraryDiscovery("checking");
+    setLibraryDiscoveryError("");
+    void describeLocalAgentCompiler(undefined, { signal: controller.signal }).then(
+      (capabilities) => {
+        if (controller.signal.aborted) return;
+        if (hasExactDesktopArduinoUnoProfile(capabilities)) {
+          setCompilerCapabilities(capabilities);
+          setLibraryDiscovery("ready");
+          setPreparedCores((current) => current.includes(DESKTOP_UNO_CORE) ? current : [...current, DESKTOP_UNO_CORE]);
+          setCoreActionTarget(DESKTOP_UNO_CORE);
+          setCoreState("success");
+        } else {
+          setCompilerCapabilities(null);
+          setLibraryDiscoveryError("The exact Arduino CLI 1.5.1 / Arduino AVR 1.8.8 profile is not installed.");
+          setLibraryDiscovery("error");
+          setPreparedCores((current) => current.filter((core) => core !== DESKTOP_UNO_CORE));
+        }
+      },
+      (error) => {
+        if (controller.signal.aborted) return;
+        setCompilerCapabilities(null);
+        setLibraryDiscoveryError(error instanceof Error ? error.message : String(error));
+        setLibraryDiscovery("error");
+        setPreparedCores((current) => current.filter((core) => core !== DESKTOP_UNO_CORE));
+      }
+    );
+    return () => controller.abort();
+  }, [agentOnline, cliStatus?.available, effectiveFqbn, externalLibraries, libraryRefreshKey]);
 
   useEffect(() => {
     setCompileState("idle");
@@ -1108,7 +1361,11 @@ export default function App() {
     const ok = await agentHealth();
     setAgentOnline(ok);
     if (!ok) {
-      setAgentLog(["Agent is offline. Run npm run agent from the repo folder."]);
+      setAgentLog([
+        isDesktopApp
+          ? "The desktop hardware helper is offline. Reopen Arduino Blocks Lab and check Hardware Setup Status."
+          : "Agent is offline. Run npm run agent from the repo folder."
+      ]);
       return;
     }
     const status = await agentRpc<AgentCliStatus>("agent.status");
@@ -1128,8 +1385,10 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = themePreference;
-    window.localStorage.setItem(themePreferenceKey, themePreference);
-  }, [themePreference]);
+    void platform.storage.setItem(themePreferenceStorageKey, themePreference).catch((error) => {
+      setAgentLog((current) => [`Theme preference could not be saved: ${error instanceof Error ? error.message : String(error)}`, ...current].slice(0, 80));
+    });
+  }, [platform, themePreference]);
 
   useEffect(() => {
     if (!agentOnline) return;
@@ -1145,18 +1404,24 @@ export default function App() {
   }, [agentOnline]);
 
   useEffect(() => {
-    window.localStorage.setItem(missionProgressKey, JSON.stringify(missionProgress));
-  }, [missionProgress]);
+    void platform.storage.setItem(missionProgressStorageKey, JSON.stringify(missionProgress)).catch((error) => {
+      setAgentLog((current) => [`Lesson progress could not be saved: ${error instanceof Error ? error.message : String(error)}`, ...current].slice(0, 80));
+    });
+  }, [missionProgress, platform]);
 
   useEffect(() => {
-    window.localStorage.setItem(extensionPacksKey, serializeExtensionPacks(extensionPacks));
-  }, [extensionPacks]);
+    void platform.storage.setItem(extensionPacksStorageKey, serializeExtensionPacks(extensionPacks)).catch((error) => {
+      setAgentLog((current) => [`Hardware packs could not be saved: ${error instanceof Error ? error.message : String(error)}`, ...current].slice(0, 80));
+    });
+  }, [extensionPacks, platform]);
 
   useEffect(() => {
     let cancelled = false;
     async function loadPackGallery() {
       try {
-        const response = await fetch(new URL("packs/index.json", window.location.href).toString(), { headers: { Accept: "application/json" } });
+        const response = await fetch(new URL("packs/index.json", platform.navigation.currentUrl()).toString(), {
+          headers: { Accept: "application/json" }
+        });
         if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
         const entries = parsePackGallery(JSON.parse(await response.text()));
         if (cancelled) return;
@@ -1170,41 +1435,56 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [platform]);
 
   useEffect(() => {
     const handleHashChange = () => {
-      if (window.location.hash === "#workspace") {
+      if (platform.navigation.currentHash() === "#workspace") {
         setLandingOpen(false);
         return;
       }
-      const shared = loadSharedProject();
+      const shared = loadSharedProject(platform);
       if (!shared) return;
       setLandingOpen(false);
       loadProject(shared);
       setShareStatus("Shared link loaded");
     };
-    window.addEventListener("hashchange", handleHashChange);
-    return () => window.removeEventListener("hashchange", handleHashChange);
-  }, []);
+    return platform.navigation.onHashChange(handleHashChange);
+  }, [platform]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(currentProjectKey, serializeProject({ ...project, generatedSketch: generated.code }));
-      setProjectSavedAt(new Date());
-    } catch {
+    if (autosaveBlocked) {
       setProjectSavedAt(null);
+      setProjectSaveError("A newer saved project is protected. Create or import a project to replace it.");
+      return;
     }
-  }, [generated.code, project]);
+    const projectToSave = { ...project, generatedSketch: generated.code };
+    latestProjectRef.current = projectToSave;
+    const saveVersion = ++autosaveVersionRef.current;
+    void activeProjectStore.save(projectToSave).then(
+      () => {
+        if (saveVersion !== autosaveVersionRef.current) return;
+        setProjectSavedAt(new Date());
+        setProjectSaveError(null);
+      },
+      (error) => {
+        if (saveVersion !== autosaveVersionRef.current) return;
+        setProjectSavedAt(null);
+        setProjectSaveError(error instanceof Error ? error.message : "Autosave failed");
+      }
+    );
+  }, [activeProjectStore, autosaveBlocked, generated.code, project]);
 
   function applyProjectStyle(nextStyle: ProjectStyle) {
     setProjectStyle(nextStyle);
     if (nextStyle === "code") {
       setCodeView("cpp");
       setMode("code");
+      setWorkspaceFlow((current) => openAuxiliaryView(current, "code"));
       return;
     }
     setMode("blocks");
+    setWorkspaceFlow((current) => navigateWorkspaceStep(current, "build"));
   }
 
   function openMode(nextMode: Mode, options: { forceBlocksStyle?: boolean } = {}) {
@@ -1212,6 +1492,7 @@ export default function App() {
       setProjectStyle("code");
       setCodeView("cpp");
       setMode("code");
+      setWorkspaceFlow((current) => openAuxiliaryView(current, "code"));
       return;
     }
 
@@ -1220,16 +1501,83 @@ export default function App() {
         setProjectStyle("blocks");
       }
       setMode("blocks");
+      setWorkspaceFlow((current) => navigateWorkspaceStep(current, "build"));
       return;
     }
 
+    if (nextMode === "circuit") {
+      setMode("circuit");
+      setWorkspaceFlow((current) => navigateWorkspaceStep(current, current.step === "test" ? "test" : "wire"));
+      return;
+    }
+
+    setWorkspaceFlow((current) => openAuxiliaryView(current, "lessons"));
     setMode(nextMode);
   }
 
+  function focusWorkspaceHeading() {
+    window.requestAnimationFrame(() => stepHeadingRef.current?.focus());
+  }
+
+  function navigateToWorkspaceStep(step: WorkspaceStep) {
+    setWorkspaceFlow((current) => navigateWorkspaceStep(current, step));
+
+    if (step === "start") {
+      setLandingOpen(true);
+      const url = new URL(platform.navigation.currentUrl());
+      url.hash = "";
+      platform.navigation.replace(url.toString());
+      return;
+    }
+
+    setLandingOpen(false);
+    if (step === "wire" || step === "test") {
+      setMode("circuit");
+    } else {
+      if (projectStyle === "code") setProjectStyle("blocks");
+      setMode("blocks");
+    }
+
+    if (step === "upload") void refreshAgent();
+    focusWorkspaceHeading();
+  }
+
+  function showAuxiliaryView(view: Extract<AuxiliaryView, "code" | "lessons">) {
+    setWorkspaceFlow((current) => openAuxiliaryView(current, view));
+    if (view === "code") {
+      setCodeView("cpp");
+      setMode("code");
+    } else {
+      setMode("lessons");
+    }
+    focusWorkspaceHeading();
+  }
+
   function loadProject(nextProject: ProjectDocument, nextStyle: ProjectStyle = projectStyle) {
-    setProject(mergeProjectWiring(cloneProject(nextProject)));
+    const loadedProject = mergeProjectWiring(cloneProject(nextProject));
+    setProject(loadedProject);
+    setSelectedFqbn(fqbnForBoard(loadedProject.boardId, activeCatalog.boards));
     setReloadKey(crypto.randomUUID());
+    setAutosaveBlocked(false);
     applyProjectStyle(nextStyle);
+  }
+
+  function selectProjectBoard(boardId: string) {
+    setProject((current) => mergeProjectWiring({ ...current, boardId }));
+    setSelectedFqbn(fqbnForBoard(boardId, activeCatalog.boards));
+  }
+
+  function selectUploadTarget(nextFqbn: string) {
+    if (!nextFqbn.trim()) {
+      setSelectedFqbn("");
+      return;
+    }
+
+    const target = resolveBoardTarget(project.boardId, nextFqbn, activeCatalog.boards);
+    setSelectedFqbn(target.fqbn);
+    if (target.boardId !== project.boardId) {
+      setProject((current) => mergeProjectWiring({ ...current, boardId: target.boardId }));
+    }
   }
 
   function launchLesson(lessonId: string) {
@@ -1241,19 +1589,23 @@ export default function App() {
   }
 
   function createNewProject() {
-    const nextProject = cloneProject({
-      ...starterProjects.blink,
-      name: "Project 1",
-      lessonId: undefined
-    });
+    const nextProject = createBlankProject();
     setProject(mergeProjectWiring(nextProject));
+    setSelectedFqbn(fqbnForBoard(nextProject.boardId, activeCatalog.boards));
     setReloadKey(crypto.randomUUID());
+    setAutosaveBlocked(false);
     applyProjectStyle(newProjectStyle);
     setNewProjectOpen(false);
     setAgentLog((current) => [
       `Created Project 1 in ${projectStyleOptions.find((option) => option.id === newProjectStyle)?.title ?? "Blocks"}.`,
       ...current
     ]);
+  }
+
+  function loadStarterFromDialog(starter: NewProjectStarter) {
+    loadProject(starter.project, newProjectStyle);
+    setNewProjectOpen(false);
+    setAgentLog((current) => [`Loaded starter: ${starter.project.name}.`, ...current]);
   }
 
   function loadIdeaProject(idea: ProjectIdea) {
@@ -1294,6 +1646,123 @@ export default function App() {
       ...warnings,
       ...current
     ]);
+  }
+
+  function commitCircuitEdit(edit: (current: ProjectDocument) => ProjectDocument, failureLabel = "Circuit edit") {
+    try {
+      const baseHistory = circuitHistoryRef.current.present === project
+        ? circuitHistoryRef.current
+        : createCircuitHistory(project);
+      const edited = edit(project);
+      if (edited === project) return;
+      const nextProject = mergeProjectWiring(edited);
+      const nextHistory = commitCircuitHistory(baseHistory, nextProject);
+      circuitHistoryRef.current = nextHistory;
+      setProject(nextHistory.present);
+      refreshCircuitHistory((current) => current + 1);
+    } catch (error) {
+      setAgentLog((current) => [
+        `${failureLabel} failed: ${error instanceof Error ? error.message : String(error)}`,
+        ...current
+      ].slice(0, 80));
+    }
+  }
+
+  function addCircuitCanvasComponent(definition: ComponentDefinition) {
+    const instance = createComponentInstance(definition);
+    commitCircuitEdit(
+      (current) => addCircuitComponent(current, instance, {
+        x: 14 + (current.components.length % 4) * 18,
+        y: 20 + Math.floor(current.components.length / 4) * 18,
+        bounds: { minX: 4, minY: 7, maxX: 96, maxY: 88 }
+      }),
+      `Add ${definition.name}`
+    );
+  }
+
+  function moveCircuitCanvasComponent(instanceId: string, x: number, y: number) {
+    commitCircuitEdit(
+      (current) => moveCircuitComponent(current, instanceId, { x, y }, { minX: 4, minY: 7, maxX: 96, maxY: 88 }),
+      "Move part"
+    );
+  }
+
+  function rotateCircuitCanvasComponent(instanceId: string) {
+    commitCircuitEdit((current) => rotateCircuitComponent(current, instanceId, 90), "Rotate part");
+  }
+
+  function duplicateCircuitCanvasComponent(instanceId: string) {
+    const nextId = makeCircuitEditorId("part");
+    commitCircuitEdit(
+      (current) => duplicateCircuitComponent(current, instanceId, nextId, {
+        offset: { x: 6, y: 6 },
+        bounds: { minX: 4, minY: 7, maxX: 96, maxY: 88 }
+      }),
+      "Duplicate part"
+    );
+  }
+
+  function deleteCircuitCanvasComponent(instanceId: string) {
+    commitCircuitEdit((current) => deleteCircuitComponent(current, instanceId), "Delete part");
+  }
+
+  function connectCircuitTerminals(from: CircuitEndpoint, to: CircuitEndpoint) {
+    commitCircuitEdit(
+      (current) => addCircuitWire(current, {
+        netId: makeCircuitEditorId("net"),
+        wireId: makeCircuitEditorId("wire"),
+        fromEndpoint: { ...from, id: makeCircuitEditorId("endpoint") },
+        toEndpoint: { ...to, id: makeCircuitEditorId("endpoint") },
+        color: "#2563eb",
+        controlPoints: []
+      }),
+      "Connect wire"
+    );
+  }
+
+  function reconnectCircuitCanvasWire(selection: SelectedCircuitWire, end: "from" | "to", endpoint: CircuitEndpoint) {
+    const replacement = { ...endpoint, id: makeCircuitEditorId("endpoint") };
+    commitCircuitEdit(
+      (current) => reconnectCircuitWire(
+        current,
+        selection.wireId,
+        end === "from" ? { fromEndpoint: replacement } : { toEndpoint: replacement }
+      ),
+      "Reconnect wire"
+    );
+  }
+
+  function updateCircuitCanvasWire(
+    selection: SelectedCircuitWire,
+    patch: Partial<Pick<CircuitWire, "color" | "controlPoints">>
+  ) {
+    commitCircuitEdit((current) => updateCircuitWire(current, selection.wireId, patch), "Update wire");
+  }
+
+  function deleteCircuitCanvasWire(selection: SelectedCircuitWire) {
+    commitCircuitEdit((current) => deleteCircuitWire(current, selection.wireId), "Delete wire");
+  }
+
+  function undoCircuitEdit() {
+    const baseHistory = circuitHistoryRef.current.present === project
+      ? circuitHistoryRef.current
+      : createCircuitHistory(project);
+    const nextHistory = undoCircuitHistory(baseHistory);
+    if (nextHistory.present === project) return;
+    circuitHistoryRef.current = nextHistory;
+    setProject(nextHistory.present);
+    refreshCircuitHistory((current) => current + 1);
+  }
+
+  function redoCircuitEdit() {
+    const baseHistory = circuitHistoryRef.current.present === project
+      ? circuitHistoryRef.current
+      : createCircuitHistory(project);
+    const nextHistory = redoCircuitHistory(baseHistory);
+    if (nextHistory.present === project) return;
+    circuitHistoryRef.current = nextHistory;
+    setProject(nextHistory.present);
+    refreshCircuitHistory((current) => current + 1);
   }
 
   function addComponent(definition: ComponentDefinition) {
@@ -1399,11 +1868,12 @@ export default function App() {
       setAgentOnline(false);
       return;
     }
-    const detected = flattenPorts(response.data);
+    const detected = parseDetectedPorts(response.data);
     setPorts(detected);
-    setSelectedPort((current) => current || detected[0]?.address || "");
-    setSelectedFqbn((current) => current || detected[0]?.fqbn || "");
-    setAgentLog((current) => [`Detected ${detected.length} board port(s).`, ...current]);
+    const detectedSelection = chooseRecognizedPort(detected, selectedPort);
+    setSelectedPort(detectedSelection?.address ?? "");
+    if (detectedSelection?.fqbn) selectUploadTarget(detectedSelection.fqbn);
+    setAgentLog((current) => [detectedPortsMessage(detected), ...current]);
   }
 
   async function searchBoards() {
@@ -1453,7 +1923,29 @@ export default function App() {
 
     setCoreState("running");
     setCoreActionTarget(selectedCore);
-    const response = await agentRpc("cores.install", { core: selectedCore });
+    if (effectiveFqbn === DESKTOP_UNO_FQBN) {
+      try {
+        const capabilities = await prepareDesktopArduinoUno({ installCore: true, libraries: [] });
+        setCompilerCapabilities(capabilities);
+        setLibraryDiscovery("ready");
+        setLibraryDiscoveryError("");
+        setPreparedCores((current) => current.includes(DESKTOP_UNO_CORE) ? current : [...current, DESKTOP_UNO_CORE]);
+        setCoreState("success");
+        setAgentLog((current) => ["Prepared and verified board core: arduino:avr@1.8.8", ...current]);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        setCoreState("error");
+        setPreparedCores((current) => current.filter((core) => core !== DESKTOP_UNO_CORE));
+        setAgentLog((current) => [`Board core install failed for ${selectedCore}: ${message}`, ...current]);
+      }
+      return;
+    }
+
+    const response = await agentRpc(
+      "cores.install",
+      { core: selectedCore },
+      { timeoutMs: DESKTOP_SETUP_RPC_TIMEOUT_MS, maxAttempts: 1 }
+    );
     setCoreState(response.ok ? "success" : "error");
     if (response.ok) {
       setPreparedCores((current) => (current.includes(selectedCore) ? current : [...current, selectedCore]));
@@ -1465,20 +1957,84 @@ export default function App() {
   }
 
   async function installLibraries() {
-    const names = externalLibraries;
+    const names = libraryReadiness.installSpecs;
+    if (libraryReadiness.requirements.length > names.length) {
+      setLibrariesReady(false);
+      setAgentLog((current) => [libraryReadiness.detail, ...current]);
+      return;
+    }
     if (names.length === 0) {
       setLibrariesReady(true);
       setAgentLog((current) => ["No external libraries needed for this sketch.", ...current]);
       return;
     }
-    const response = await agentRpc("libraries.install", { libraries: names });
+    const response = await agentRpc(
+      "libraries.install",
+      { libraries: names },
+      { timeoutMs: DESKTOP_SETUP_RPC_TIMEOUT_MS, maxAttempts: 1 }
+    );
     setLibrariesReady(response.ok);
+    if (response.ok && effectiveFqbn === "arduino:avr:uno") {
+      setLibraryRefreshKey((current) => current + 1);
+    }
     setAgentLog((current) => [response.ok ? `Installed libraries: ${names.join(", ")}` : `Library install failed: ${response.error}`, ...current]);
+  }
+
+  async function prepareDesktopArduinoSupport() {
+    if (!isDesktopApp) return;
+    if (!agentOnline || !cliStatus?.available) {
+      setDesktopSetupState("error");
+      setDesktopSetupMessage("Setup failed: the bundled desktop helper or Arduino CLI is not ready.");
+      return;
+    }
+    if (libraryRequirements.length !== exactLibraries.length) {
+      setDesktopSetupState("error");
+      setDesktopSetupMessage(`Setup failed: ${libraryReadiness.detail}`);
+      return;
+    }
+
+    setDesktopSetupState("running");
+    setDesktopSetupMessage("Downloading and verifying official Arduino Uno support…");
+    setCoreState("running");
+    setCoreActionTarget(DESKTOP_UNO_CORE);
+    try {
+      const capabilities = await prepareDesktopArduinoUno({
+        installCore: !hasExactDesktopArduinoUnoProfile(compilerCapabilities),
+        libraries: exactLibraries
+      });
+      setCompilerCapabilities(capabilities);
+      setLibraryDiscovery("ready");
+      setLibraryDiscoveryError("");
+      setLibrariesReady(true);
+      setPreparedCores((current) => current.includes(DESKTOP_UNO_CORE) ? current : [...current, DESKTOP_UNO_CORE]);
+      setCoreState("success");
+      setDesktopSetupState("success");
+      setDesktopSetupMessage("Arduino Uno compiler and this project's libraries are verified.");
+      setAgentLog((current) => ["Arduino Uno support is prepared and compiler-verified.", ...current]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setLibrariesReady(false);
+      setLibraryDiscovery("error");
+      setLibraryDiscoveryError(message);
+      setCoreState(hasExactDesktopArduinoUnoProfile(compilerCapabilities) ? "success" : "error");
+      setDesktopSetupState("error");
+      setDesktopSetupMessage(`Setup failed: ${message}`);
+      setAgentLog((current) => [`Arduino Uno setup failed: ${message}`, ...current]);
+    }
   }
 
   async function compileSketch() {
     setCompileState("running");
     setUploadState("idle");
+    setFirmwareUploadReceipt(null);
+    setPendingFirmwareConfirmation(null);
+
+    if (effectiveFqbn === "arduino:avr:uno") {
+      setSimulationEngine("firmware");
+      await prepareCompiledSimulation();
+      return;
+    }
+
     const response = await agentRpc("sketch.compile", {
       name: project.name,
       boardId: project.boardId,
@@ -1501,8 +2057,68 @@ export default function App() {
     setAgentLog((current) => [response.ok ? "Compile finished." : `Compile failed: ${response.error}`, ...current]);
   }
 
+  function openCompiledFirmwareProof() {
+    if (!exactFirmwareReady) {
+      setAgentLog((current) => ["Compile the exact Uno firmware before opening its simulator proof.", ...current]);
+      return;
+    }
+    setSimulationEngine("firmware");
+    navigateToWorkspaceStep("test");
+    setAgentLog((current) => ["Exact firmware is ready in Test. Choose Run or Step once to prove these upload bytes.", ...current]);
+  }
+
   async function uploadSketch() {
     setUploadState("running");
+    setPendingFirmwareConfirmation(null);
+
+    if (effectiveFqbn === "arduino:avr:uno") {
+      const artifactHash = compiledRuntimeDiagnostics.artifactHash;
+      if (!compiledFirmwareArtifact || !artifactHash || !exactFirmwareReady || !exactFirmwareProven) {
+        setUploadState("error");
+        setAgentLog((current) => [
+          "Upload blocked: compile this exact Uno firmware, then choose Run or Step once in the simulator.",
+          ...current
+        ]);
+        return;
+      }
+
+      try {
+        const receipt = await uploadFirmwareArtifact({
+          source: generated.code,
+          artifact: compiledFirmwareArtifact,
+          artifactHash,
+          port: selectedPort
+        });
+        setFirmwareUploadReceipt(receipt);
+        setUploadState("success");
+        setCompileState("success");
+        setLibrariesReady(true);
+        setAgentLog((current) => [
+          `Uploaded verified firmware ${receipt.artifactHash.slice(0, 12)} to ${receipt.port}.`,
+          ...current
+        ]);
+        return;
+      } catch (error) {
+        if (error instanceof UploadFault && error.code === "confirmation-required" && error.confirmationUrl && error.expiresAt) {
+          setPendingFirmwareConfirmation({
+            url: error.confirmationUrl,
+            expiresAt: error.expiresAt,
+            artifactHash
+          });
+          setUploadState("idle");
+          setAgentLog((current) => [
+            `Review the local confirmation for firmware ${artifactHash.slice(0, 12)}, then choose Upload again.`,
+            ...current
+          ]);
+          return;
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        setUploadState("error");
+        setAgentLog((current) => [`Verified firmware upload failed: ${message}`, ...current]);
+        return;
+      }
+    }
+
     const response = await agentRpc("sketch.upload", {
       name: project.name,
       boardId: project.boardId,
@@ -1513,6 +2129,7 @@ export default function App() {
     });
     setUploadState(response.ok ? "success" : "error");
     if (response.ok) {
+      setFirmwareUploadReceipt(null);
       setCompileState("success");
       setLibrariesReady(true);
       if (selectedCore) {
@@ -1586,15 +2203,20 @@ export default function App() {
   }
 
   function workflowActionDisabled(action: DeviceWorkflowAction) {
-    if (activePackageIndexState === "running" || activeCoreState === "running" || compileState === "running" || uploadState === "running") return true;
+    if (activePackageIndexState === "running" || activeCoreState === "running" || effectiveCompileState === "running" || uploadState === "running") return true;
     if (action === "none") return true;
     if (action === "add-package-index") return !agentOnline || !cliStatus?.available || !packageIndexUrl || packageIndexReady;
     if (action === "detect") return !agentOnline || !cliStatus?.available;
     if (action === "search-target") return !agentOnline || !cliStatus?.available;
     if (action === "install-core") return !agentOnline || !cliStatus?.available || !selectedCore || coreReady;
-    if (action === "install-libraries") return !agentOnline || !cliStatus?.available || externalLibraries.length === 0;
+    if (action === "install-libraries") {
+      return !agentOnline || !cliStatus?.available || libraryReadiness.installSpecs.length === 0 || libraryReadiness.ready || libraryReadiness.status === "checking";
+    }
     if (action === "compile") return !uploadReadiness.readyToCompile;
-    if (action === "upload") return !uploadReadiness.readyToUpload || compileState !== "success";
+    if (action === "prove-firmware") return effectiveFqbn !== "arduino:avr:uno" || !exactFirmwareReady || exactFirmwareProven;
+    if (action === "upload") {
+      return !uploadReadiness.readyToUpload || effectiveCompileState !== "success" || (effectiveFqbn === "arduino:avr:uno" && !exactFirmwareProven);
+    }
     if (action === "monitor") return !readyToMonitor && !serialOpen;
     return false;
   }
@@ -1607,6 +2229,7 @@ export default function App() {
     if (action === "install-core") return void installCore();
     if (action === "install-libraries") return void installLibraries();
     if (action === "compile") return void compileSketch();
+    if (action === "prove-firmware") return openCompiledFirmwareProof();
     if (action === "upload") return void uploadSketch();
     if (action === "monitor") return void toggleSerialMonitor();
   }
@@ -1630,7 +2253,7 @@ export default function App() {
 
   async function copyAgentSetupText(text: string, label: string) {
     try {
-      await navigator.clipboard.writeText(text);
+      await platform.clipboard.writeText(text);
       setAgentLog((current) => [`Copied ${label}.`, ...current].slice(0, 80));
     } catch {
       setAgentLog((current) => [`Copy failed for ${label}. Select the command text and copy it manually.`, ...current].slice(0, 80));
@@ -1650,8 +2273,17 @@ export default function App() {
     return <Sparkles size={15} />;
   }
 
+  function saveFile(filename: string, contents: string | Blob, mimeType: string) {
+    void platform.files.save({ filename, contents, mimeType }).catch((error) => {
+      setAgentLog((current) => [
+        `Could not save ${filename}: ${error instanceof Error ? error.message : String(error)}`,
+        ...current
+      ].slice(0, 80));
+    });
+  }
+
   function exportProject() {
-    saveBlob(
+    saveFile(
       `${project.name.replace(/[^a-zA-Z0-9_-]/g, "_")}.ablk.json`,
       JSON.stringify({ ...project, generatedSketch: generated.code }, null, 2),
       "application/json"
@@ -1659,12 +2291,16 @@ export default function App() {
   }
 
   function exportSketch() {
-    saveBlob(`${project.name.replace(/[^a-zA-Z0-9_-]/g, "_")}.ino`, generated.code, "text/x-arduino");
+    saveFile(`${project.name.replace(/[^a-zA-Z0-9_-]/g, "_")}.ino`, generated.code, "text/x-arduino");
   }
 
   function exportBuildGuide() {
-    const guide = createBuildGuide({ ...project, generatedSketch: generated.code }, activeCatalog);
-    saveBlob(`${project.name.replace(/[^a-zA-Z0-9_-]/g, "_")}-build-guide.md`, guide, "text/markdown");
+    const guide = createBuildGuide(
+      { ...project, generatedSketch: generated.code },
+      activeCatalog,
+      { experience: productExperience }
+    );
+    saveFile(`${project.name.replace(/[^a-zA-Z0-9_-]/g, "_")}-build-guide.md`, guide, "text/markdown");
     setAgentLog((current) => ["Build guide exported with parts, wiring, checks, and generated sketch.", ...current]);
   }
 
@@ -1672,22 +2308,22 @@ export default function App() {
     const lesson = activeCatalog.lessons.find((candidate) => candidate.id === lessonId);
     if (!lesson) return;
     const lessonProject = { ...lesson.starterProject, lessonId: lesson.id };
-    const guide = createBuildGuide(lessonProject, activeCatalog);
-    saveBlob(`${lesson.title.replace(/[^a-zA-Z0-9_-]/g, "_")}-lesson-guide.md`, guide, "text/markdown");
+    const guide = createBuildGuide(lessonProject, activeCatalog, { experience: productExperience });
+    saveFile(`${lesson.title.replace(/[^a-zA-Z0-9_-]/g, "_")}-lesson-guide.md`, guide, "text/markdown");
     setLessonFocusId(lesson.id);
     setAgentLog((current) => [`Exported lesson guide: ${lesson.title}.`, ...current]);
   }
 
   function exportUnitPlan() {
-    saveBlob(unitPlanFilename(teacherUnitPlan), createUnitPlanMarkdown(teacherUnitPlan), "text/markdown");
+    saveFile(unitPlanFilename(teacherUnitPlan), createUnitPlanMarkdown(teacherUnitPlan), "text/markdown");
     setAgentLog((current) => ["Exported teacher unit plan with pacing, materials, libraries, and lesson path.", ...current]);
   }
 
   async function copyShareLink() {
-    const url = shareUrlForProject({ ...project, generatedSketch: generated.code }, window.location.href);
-    window.history.replaceState(null, "", url);
+    const url = shareUrlForProject({ ...project, generatedSketch: generated.code }, platform.navigation.currentUrl());
+    platform.navigation.replace(url);
     try {
-      await navigator.clipboard.writeText(url);
+      await platform.clipboard.writeText(url);
       setShareStatus("Share link copied");
       setAgentLog((current) => ["Copied project share link.", ...current]);
     } catch {
@@ -1697,11 +2333,30 @@ export default function App() {
   }
 
   async function exportWokwiProject() {
+    const uploadBoard = boardForFqbn(effectiveFqbn, activeCatalog.boards);
+    if (!uploadBoard || uploadBoard.id !== project.boardId) {
+      setAgentLog((current) => [
+        `Wokwi export cannot map upload target ${effectiveFqbn} to the selected project board. Choose Uno, Nano, or Mega first.`,
+        ...current
+      ]);
+      return;
+    }
+
+    const unsupportedBoard = unsupportedWokwiBoard(project);
+    if (unsupportedBoard) {
+      setAgentLog((current) => [`Wokwi export is not available for board ${unsupportedBoard}. Choose Uno, Nano, or Mega.`, ...current]);
+      return;
+    }
+
     const zip = new JSZip();
     const unsupported = unsupportedWokwiComponents(project, activeCatalog.components);
     zip.file("sketch.ino", generated.code);
     zip.file("diagram.json", JSON.stringify(createWokwiDiagram(project), null, 2));
-    zip.file("BUILD_GUIDE.md", createBuildGuide({ ...project, generatedSketch: generated.code }, activeCatalog, { includeSketch: false }));
+    zip.file("BUILD_GUIDE.md", createBuildGuide(
+      { ...project, generatedSketch: generated.code },
+      activeCatalog,
+      { includeSketch: false, experience: productExperience }
+    ));
     const libraries = externalLibraries;
     if (libraries.length) zip.file("libraries.txt", `${libraries.join("\n")}\n`);
     zip.file(
@@ -1717,7 +2372,7 @@ export default function App() {
       ].join("\n")
     );
     const blob = await zip.generateAsync({ type: "blob" });
-    saveBlob(`${project.name.replace(/[^a-zA-Z0-9_-]/g, "_")}-wokwi.zip`, blob, "application/zip");
+    saveFile(`${project.name.replace(/[^a-zA-Z0-9_-]/g, "_")}-wokwi.zip`, blob, "application/zip");
     setAgentLog((current) => [
       unsupported.length ? `Wokwi export created; add manually: ${unsupported.join(", ")}.` : "Wokwi project export created.",
       ...current
@@ -1725,14 +2380,22 @@ export default function App() {
   }
 
   async function importProject(file: File) {
-    const contents = await file.text();
-    const parsed = JSON.parse(contents) as ProjectDocument;
-    loadProject(parsed);
+    try {
+      const contents = await platform.files.readText(file);
+      const parsed = JSON.parse(contents) as ProjectDocument;
+      loadProject(parsed);
+      setAgentLog((current) => [`Imported project ${file.name}.`, ...current].slice(0, 80));
+    } catch (error) {
+      setAgentLog((current) => [
+        `Project import failed: ${error instanceof Error ? error.message : "the file is not a valid Arduino Blocks Lab project"}`,
+        ...current
+      ].slice(0, 80));
+    }
   }
 
   async function importExtensionPack(file: File) {
     try {
-      const result = parseExtensionManifest(JSON.parse(await file.text()));
+      const result = parseExtensionManifest(JSON.parse(await platform.files.readText(file)));
       if (!result.manifest) {
         setAgentLog((current) => [`Hardware pack import failed: ${result.errors.join(" ")}`, ...current]);
         return;
@@ -1746,7 +2409,7 @@ export default function App() {
   async function importExtensionPackFromUrl(urlInput = packUrl) {
     let normalized: string;
     try {
-      normalized = normalizePackUrl(urlInput, window.location.href);
+      normalized = normalizePackUrl(urlInput, platform.navigation.currentUrl());
     } catch (error) {
       setAgentLog((current) => [`Hardware pack URL failed: ${error instanceof Error ? error.message : String(error)}`, ...current]);
       return;
@@ -1771,15 +2434,15 @@ export default function App() {
   }
 
   function importGalleryPack(entry: PackGalleryEntry) {
-    const url = resolveGalleryPackUrl(entry, window.location.href);
+    const url = resolveGalleryPackUrl(entry, platform.navigation.currentUrl());
     setPackUrl(url);
     void importExtensionPackFromUrl(url);
   }
 
   function enterWorkspace(nextMode: Mode = "blocks") {
     setLandingOpen(false);
-    if (!window.location.hash.startsWith(projectShareHashPrefix)) {
-      window.history.replaceState(null, "", "#workspace");
+    if (!platform.navigation.currentHash().startsWith(projectShareHashPrefix)) {
+      platform.navigation.replace("#workspace");
     }
     openMode(nextMode, { forceBlocksStyle: nextMode === "blocks" });
   }
@@ -1790,9 +2453,11 @@ export default function App() {
         boardCount={activeCatalog.boards.length}
         componentCount={activeCatalog.components.length}
         lessonCount={activeCatalog.lessons.length}
-        onStart={() => enterWorkspace("blocks")}
-        onOpenCircuit={() => enterWorkspace("circuit")}
-        onOpenCode={() => enterWorkspace("code")}
+        onStart={() => {
+          enterWorkspace("blocks");
+          if (hasResumableProject || autosaveBlocked) setNewProjectOpen(true);
+        }}
+        onResume={hasResumableProject ? () => enterWorkspace("blocks") : undefined}
         onOpenLessons={() => enterWorkspace("lessons")}
       />
     );
@@ -1812,43 +2477,24 @@ export default function App() {
         </div>
 
         <div className="mode-stack">
-          <div className="mode-tabs" role="tablist" aria-label="Editor modes">
-            <button
-              className={mode === "blocks" ? "active" : ""}
-              onClick={() => {
-                openMode("blocks", { forceBlocksStyle: true });
-              }}
-            >
-              <SquareStack size={18} />
-              Blocks
-            </button>
-            <button className={mode === "code" ? "active" : ""} onClick={() => openMode("code")}>
-              <Code2 size={18} />
-              Arduino C++
-            </button>
-            <button className={mode === "circuit" ? "active" : ""} onClick={() => openMode("circuit")}>
-              <CircuitBoard size={18} />
-              Circuit
-            </button>
-            <button className={mode === "lessons" ? "active" : ""} onClick={() => openMode("lessons")}>
-              <Gauge size={18} />
-              Lessons
-            </button>
-          </div>
+          <WorkspaceMoreMenu
+            onGeneratedCode={() => showAuxiliaryView("code")}
+            onLessons={() => showAuxiliaryView("lessons")}
+            onDownloadSketch={exportSketch}
+            onBuildGuide={exportBuildGuide}
+            onWokwiExport={() => void exportWokwiProject()}
+            onHardwarePacks={() => extensionInputRef.current?.click()}
+          />
         </div>
 
         <div className="toolbar">
-          <button title="New project" onClick={() => setNewProjectOpen(true)}>
-            <FilePlus size={18} />
+          <button ref={newProjectButtonRef} aria-label="New project" title="New project" onClick={() => setNewProjectOpen(true)}>
+            <FilePlus size={18} aria-hidden="true" />
           </button>
           <select
             aria-label="Board"
             value={project.boardId}
-            onChange={(event) => {
-              const boardId = event.target.value;
-              setProject((current) => mergeProjectWiring({ ...current, boardId }));
-              setSelectedFqbn(activeCatalog.boards.find((board) => board.id === boardId)?.fqbn ?? "");
-            }}
+            onChange={(event) => selectProjectBoard(event.target.value)}
           >
             {activeCatalog.boards.map((board) => (
               <option key={board.id} value={board.id}>
@@ -1856,32 +2502,21 @@ export default function App() {
               </option>
             ))}
           </select>
-          <button title="Open project" onClick={() => fileInputRef.current?.click()}>
-            <FolderOpen size={18} />
+          <button aria-label="Open project" title="Open project" onClick={() => fileInputRef.current?.click()}>
+            <FolderOpen size={18} aria-hidden="true" />
           </button>
-          <button title="Save project" onClick={exportProject}>
-            <Save size={18} />
+          <button aria-label="Save project" title="Save project" onClick={exportProject}>
+            <Save size={18} aria-hidden="true" />
           </button>
-          <button title="Copy share link" onClick={() => void copyShareLink()}>
-            <Share2 size={18} />
-          </button>
-          <button title="Download sketch" onClick={exportSketch}>
-            <Download size={18} />
-          </button>
-          <button title="Download build guide" onClick={exportBuildGuide}>
-            <FileText size={18} />
-          </button>
-          <button title="Download Wokwi project" onClick={() => void exportWokwiProject()}>
-            <Globe2 size={18} />
-          </button>
-          <button title="Import hardware pack" onClick={() => extensionInputRef.current?.click()}>
-            <PackagePlus size={18} />
+          <button aria-label="Copy share link" title="Copy share link" onClick={() => void copyShareLink()}>
+            <Share2 size={18} aria-hidden="true" />
           </button>
           <button
+            aria-label={themePreference === "dark" ? "Switch to light mode" : "Switch to dark mode"}
             title={themePreference === "dark" ? "Switch to light mode" : "Switch to dark mode"}
             onClick={() => setThemePreference((current) => nextThemePreference(current))}
           >
-            {themePreference === "dark" ? <Sun size={18} /> : <Moon size={18} />}
+            {themePreference === "dark" ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
           </button>
           <input
             ref={fileInputRef}
@@ -1908,12 +2543,15 @@ export default function App() {
         </div>
       </header>
 
+      <WorkspaceFlowNav currentStep={workspaceFlow.step} onNavigate={navigateToWorkspaceStep} />
+
       <section className="status-strip">
         <div className="style-switch" role="group" aria-label="Coding style">
-          {projectStyleOptions.map((option) => (
+          {buildStyleOptions.map((option) => (
             <button
               className={projectStyle === option.id ? "active" : ""}
               key={option.id}
+              aria-pressed={projectStyle === option.id}
               onClick={() => applyProjectStyle(option.id)}
               title={option.title}
             >
@@ -1928,50 +2566,34 @@ export default function App() {
             </button>
           ))}
         </div>
-        <span>
-          {projectStyle === "code" ? <Code2 size={16} /> : projectStyle === "icon" ? <Text size={16} /> : <SquareStack size={16} />}
-          {activeStyleOption.title}
+        <span className="current-workspace-step">
+          <Sparkles size={16} />
+          {workspaceFlow.auxiliaryView ? `${workspaceFlow.auxiliaryView} view` : `${workspaceStepLabels[workspaceFlow.step]} step`}
         </span>
         <span>
           <CheckCircle2 size={16} />
           {boardName(project.boardId, activeCatalog)}
         </span>
-        <span>
-          <Globe2 size={16} />
-          Target {effectiveFqbn}
-        </span>
-        <span>
-          <Library size={16} />
-          {generated.libraries.length === 0 ? "No libraries" : generated.libraries.map((library) => library.name).join(", ")}
-        </span>
-        <span className={agentOnline ? "online" : "offline"}>
-          <Cable size={16} />
-          {agentOnline ? (cliStatus ? (cliStatus.available ? "Agent + CLI ready" : "CLI not ready") : "Agent online") : "Agent offline"}
-        </span>
-        <span className={criticalWiringCount > 0 ? "warning" : "online"}>
-          {criticalWiringCount > 0 ? <AlertTriangle size={16} /> : <Sparkles size={16} />}
-          {criticalWiringCount > 0 ? `${criticalWiringCount} wiring note${criticalWiringCount === 1 ? "" : "s"}` : "Wiring clear"}
-        </span>
-        <span>
-          <PackagePlus size={16} />
-          {extensionPacks.length === 0 ? "Built-in pack" : `${extensionPacks.length + 1} packs`}
-        </span>
-        <span>
-          <Save size={16} />
-          {projectSavedAt ? `Autosaved ${projectSavedAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "Autosave ready"}
-        </span>
-        <span>
-          <Share2 size={16} />
-          {shareStatus}
-        </span>
-        {generated.warnings.map((warning) => (
-          <span className="warning" key={warning}>
-            {warning}
-          </span>
-        ))}
+        <AutosaveStatus error={projectSaveError} savedAt={projectSavedAt} />
+        <details className="status-advanced">
+          <summary>Advanced</summary>
+          <div>
+            <span>Target {effectiveFqbn}</span>
+            <span>{generated.libraries.length === 0 ? "No external libraries" : generated.libraries.map((library) => library.name).join(", ")}</span>
+            <span>{agentOnline ? (cliStatus?.available ? "Agent + CLI ready" : "Agent online") : "Agent offline"}</span>
+            <span>{criticalWiringCount > 0 ? `${criticalWiringCount} wiring note${criticalWiringCount === 1 ? "" : "s"}` : "Wiring clear"}</span>
+            <span>{extensionPacks.length === 0 ? "Built-in pack" : `${extensionPacks.length + 1} packs`}</span>
+            <span>{shareStatus}</span>
+            {generated.warnings.map((warning) => <span className="warning" key={warning}>{warning}</span>)}
+          </div>
+        </details>
       </section>
 
-      <div className={`workspace-grid mode-${mode} style-${projectStyle}`}>
+      <h2 className="visually-hidden workspace-step-heading" tabIndex={-1} ref={stepHeadingRef}>
+        {workspaceFlow.auxiliaryView ? `${workspaceFlow.auxiliaryView} view` : `${workspaceStepLabels[workspaceFlow.step]} step`}
+      </h2>
+
+      <div className={`workspace-grid mode-${mode} style-${projectStyle} step-${workspaceFlow.step} view-${workspaceFlow.auxiliaryView ?? "workflow"}`}>
         <aside className="left-panel">
           <section className="panel-section idea-section">
             <div className="section-heading">
@@ -2056,11 +2678,12 @@ export default function App() {
                 placeholder="Search sensors, motors, displays"
               />
             </label>
-            <div className="category-tabs" role="tablist" aria-label="Hardware categories">
+            <div className="category-tabs" role="group" aria-label="Hardware categories">
               {(["output", "input", "sensor", "motion", "display", "power", "communication"] as const).map((category) => (
                 <button
                   key={category}
                   className={selectedCategory === category ? "active" : ""}
+                  aria-pressed={selectedCategory === category}
                   onClick={() => setSelectedCategory(category)}
                 >
                   {category}
@@ -2104,7 +2727,11 @@ export default function App() {
                         {Object.entries(instance.pins).map(([pinName, pinValue]) => (
                           <label key={`${instance.id}-${pinName}`}>
                             <span>{definition.pinLabels[pinName] ?? pinName}</span>
-                            <input value={String(pinValue)} onChange={(event) => updateComponentPin(instance.id, pinName, event.target.value)} />
+                            <input
+                              aria-label={componentPinAccessibleName(instance.label, definition.pinLabels[pinName] ?? pinName)}
+                              value={String(pinValue)}
+                              onChange={(event) => updateComponentPin(instance.id, pinName, event.target.value)}
+                            />
                           </label>
                         ))}
                       </div>
@@ -2123,66 +2750,84 @@ export default function App() {
                 project={project}
                 componentDefinitions={activeCatalog.components}
                 onProgramChange={updateFromIconBlocks}
-                onOpenCircuit={() => openMode("circuit")}
-                onOpenCode={() => {
-                  openMode("code");
-                }}
+                onOpenWire={() => navigateToWorkspaceStep("wire")}
+                onTestProject={() => navigateToWorkspaceStep("test")}
+                onOpenCode={() => showAuxiliaryView("code")}
               />
             ) : (
-              <BlocklyWorkspace
-                components={project.components}
-                componentDefinitions={activeCatalog.components}
-                xml={project.blocksXml ?? projectToBlocklyXml(project)}
-                reloadKey={reloadKey}
-                themePreference={themePreference}
-                onChange={updateFromBlocks}
-              />
+              <Suspense fallback={<div className="workspace-loading" role="status">Opening the block editor…</div>}>
+                <BlocklyWorkspace
+                  components={project.components}
+                  componentDefinitions={activeCatalog.components}
+                  xml={project.blocksXml ?? projectToBlocklyXml(project)}
+                  reloadKey={reloadKey}
+                  themePreference={themePreference}
+                  onChange={updateFromBlocks}
+                />
+              </Suspense>
             )
           )}
 
           {mode === "code" && (
             <div className="code-panel">
-              <div className="code-view-tabs" role="tablist" aria-label="Code language views">
-                <button className={codeView === "cpp" ? "active" : ""} onClick={() => setCodeView("cpp")}>
-                  Arduino C++
-                </button>
-                <button className={codeView === "python" ? "active" : ""} onClick={() => setCodeView("python")}>
-                  Python Preview
-                </button>
-                <button className={codeView === "javascript" ? "active" : ""} onClick={() => setCodeView("javascript")}>
-                  JavaScript Preview
-                </button>
-              </div>
-              <Editor
-                height="calc(100% - 46px)"
-                language={editorLanguage}
-                value={editorCode}
-                theme={themePreference === "dark" ? "vs-dark" : "vs-light"}
-                options={{
-                  minimap: { enabled: false },
-                  readOnly: true,
-                  fontSize: 14,
-                  lineNumbersMinChars: 3,
-                  scrollBeyondLastLine: false
-                }}
-              />
+              <CodeViewTabs selected={codeView} onChange={setCodeView}>
+                <Suspense fallback={<div className="workspace-loading" role="status">Opening generated code…</div>}>
+                  <CodeEditor
+                    height="100%"
+                    language={editorLanguage}
+                    value={editorCode}
+                    theme={themePreference === "dark" ? "vs-dark" : "vs-light"}
+                    options={{
+                      minimap: { enabled: false },
+                      readOnly: true,
+                      fontSize: 14,
+                      lineNumbersMinChars: 3,
+                      scrollBeyondLastLine: false
+                    }}
+                  />
+                </Suspense>
+              </CodeViewTabs>
             </div>
           )}
 
           {mode === "circuit" && (
-            <CircuitStudioPanel
+            <Suspense fallback={<div className="workspace-loading" role="status">Opening the circuit workbench…</div>}>
+              <CircuitStudioPanel
+              focus={workspaceFlow.step === "test" ? "test" : "wire"}
               model={circuitStudio}
+              project={project}
+              board={selectedBoard}
+              definitions={activeCatalog.components}
               generatedCode={generated.code}
               runtimeSnapshot={runtimeSnapshot}
+              runtimeDiagnostics={runtimeDiagnostics}
               runtimeInputPins={runtimeInputPins}
+              simulationEngine={simulationEngine}
+              onSimulationEngineChange={setSimulationEngine}
+              onPrepareFirmwareSimulation={() => void prepareCompiledSimulation()}
+              firmwareCompilerAvailable={agentOnline && Boolean(cliStatus?.available)}
+              compiledFirmwareArtifact={compiledFirmwareArtifact}
               onRunSimulation={runSimulation}
               onPauseSimulation={pauseSimulation}
-              onSpeedChange={setSimulationSpeedMs}
-              simulationSpeedMs={simulationSpeedMs}
+              onSpeedChange={setSimulationSpeed}
+              simulationSpeed={simulationSpeed}
               isSimulationRunning={simulationRunning}
               onStepSimulation={stepSimulation}
               onResetSimulation={resetSimulation}
               onSetInput={setRuntimeInput}
+              onAddComponent={addCircuitCanvasComponent}
+              onMoveComponent={moveCircuitCanvasComponent}
+              onRotateComponent={rotateCircuitCanvasComponent}
+              onDuplicateComponent={duplicateCircuitCanvasComponent}
+              onDeleteComponent={deleteCircuitCanvasComponent}
+              onConnectTerminals={connectCircuitTerminals}
+              onReconnectWire={reconnectCircuitCanvasWire}
+              onUpdateWire={updateCircuitCanvasWire}
+              onDeleteWire={deleteCircuitCanvasWire}
+              onUndo={undoCircuitEdit}
+              onRedo={redoCircuitEdit}
+              canUndo={circuitHistoryRef.current.present === project && circuitHistoryRef.current.past.length > 0}
+              canRedo={circuitHistoryRef.current.present === project && circuitHistoryRef.current.future.length > 0}
               wiring={wiringCanvas}
               boardPinOptions={boardPinsForWiring}
               onUpdateConnectionPin={updateConnectionPin}
@@ -2190,7 +2835,8 @@ export default function App() {
               onOpenCode={() => {
                 openMode("code");
               }}
-            />
+              />
+            </Suspense>
           )}
 
           {mode === "lessons" && (
@@ -2441,7 +3087,7 @@ export default function App() {
                 <span>{starterCards.length}</span>
               </div>
               <div className="example-project-list">
-                {starterCards.slice(0, 6).map((starter, index) => {
+                {starterCards.map((starter, index) => {
                   const active = project.name === starter.project.name;
                   return (
                     <button
@@ -2564,6 +3210,7 @@ export default function App() {
                       {connection.editable ? (
                         <label className={`board-terminal wire-pin-label ${connection.boardPinKind}`}>
                           <input
+                            aria-label={boardConnectionPinAccessibleName(connection.componentLabel, connection.wireLabel)}
                             value={connection.boardPinId}
                             list={`wire-pin-options-${connection.id}`}
                             className="wire-pin-input"
@@ -2714,18 +3361,20 @@ export default function App() {
 
           <section className="panel-section agent">
             <div className="section-heading">
-              <h2>Board</h2>
+              <h2>{workspaceFlow.step === "upload" ? "Connect & upload" : "Board"}</h2>
               <span>{agentOnline ? "ready" : "local"}</span>
             </div>
             <div className="agent-setup-card">
               <span>
-                <strong>Local agent setup</strong>
-                Compile, upload, detect USB boards, and read serial from the public site.
+                <strong>{isDesktopApp ? "Arduino Uno support" : "Local agent setup"}</strong>
+                {isDesktopApp
+                  ? "Arduino CLI and the secure helper are included. Prepare the Uno compiler and project libraries here."
+                  : "Compile, upload, detect USB boards, and read serial from the public site."}
               </span>
               <div className="agent-setup-actions">
                 <button onClick={() => setAgentSetupOpen(true)}>
                   <Cable size={15} />
-                  Setup
+                  {isDesktopApp ? desktopUnoSupportReady ? "Ready" : "Prepare" : "Setup"}
                 </button>
                 <a href={AGENT_STATUS_URL} target="_blank" rel="noreferrer">
                   <ExternalLink size={15} />
@@ -2733,6 +3382,97 @@ export default function App() {
                 </a>
               </div>
             </div>
+            {effectiveFqbn === "arduino:avr:uno" && (
+              <div className={`exact-firmware-card ${exactFirmwareProven ? "ready" : "pending"}`}>
+                <span className="exact-firmware-icon">
+                  {exactFirmwareProven ? <CheckCircle2 size={18} /> : <Cpu size={18} />}
+                </span>
+                <span>
+                  <strong>
+                    {exactFirmwareProven
+                      ? "One proven firmware artifact"
+                      : exactFirmwareReady
+                        ? "Compiled—run it once before upload"
+                        : "Compile once, prove once, upload once"}
+                  </strong>
+                  {exactFirmwareProven && compiledRuntimeDiagnostics.artifactHash ? (
+                    <>
+                      Simulator execution and board upload are bound to SHA-256
+                      <code title={compiledRuntimeDiagnostics.artifactHash}>{compiledRuntimeDiagnostics.artifactHash.slice(0, 12)}</code>.
+                    </>
+                  ) : exactFirmwareReady ? (
+                    <>
+                      Open the exact compiled firmware in Test, then choose Run or Step once.
+                      <button className="exact-firmware-proof-action" type="button" onClick={openCompiledFirmwareProof}>
+                        <Play size={15} aria-hidden="true" />
+                        Simulate & prove
+                      </button>
+                    </>
+                  ) : (
+                    "Compile the generated sketch to validated Uno HEX. The browser simulator and physical upload will reuse those exact bytes."
+                  )}
+                </span>
+              </div>
+            )}
+            {pendingFirmwareConfirmation && (
+              <div className="upload-confirmation-card" role="status">
+                <LockKeyhole size={19} />
+                <span>
+                  <strong>Approve this exact board change locally</strong>
+                  Firmware <code>{pendingFirmwareConfirmation.artifactHash.slice(0, 12)}</code> is waiting for one-time approval until{" "}
+                  {new Date(pendingFirmwareConfirmation.expiresAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.
+                </span>
+                <a href={pendingFirmwareConfirmation.url} target="_blank" rel="noreferrer">
+                  Review upload
+                  <ExternalLink size={15} />
+                </a>
+                <button type="button" onClick={() => void uploadSketch()}>
+                  Upload after approval
+                </button>
+              </div>
+            )}
+            {firmwareUploadReceipt && (
+              <div className="firmware-receipt-card" role="status">
+                <CheckCircle2 size={19} />
+                <span>
+                  <strong>Verified upload complete</strong>
+                  Firmware <code>{firmwareUploadReceipt.artifactHash.slice(0, 12)}</code> with toolchain manifest{" "}
+                  <code>{firmwareUploadReceipt.manifestHash.slice(0, 12)}</code> was verified on {firmwareUploadReceipt.port}.
+                </span>
+              </div>
+            )}
+            <div className="upload-primary-action">
+              <span>
+                <strong>{deviceWorkflow.title}</strong>
+                {deviceWorkflow.detail}
+              </span>
+              <button
+                disabled={workflowActionDisabled(deviceWorkflow.nextAction)}
+                onClick={() => runWorkflowAction(deviceWorkflow.nextAction)}
+              >
+                <Play size={17} />
+                {deviceWorkflow.nextLabel}
+              </button>
+              <div
+                className="device-flow-progress"
+                role="progressbar"
+                aria-label="Connect and upload progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={deviceWorkflow.progress}
+              >
+                <span style={{ width: `${deviceWorkflow.progress}%` }} />
+              </div>
+            </div>
+            <div className="visually-hidden" role="status" aria-live="polite" aria-atomic="true">
+              {agentLog[0] ?? "Upload status ready."}
+            </div>
+            <div className="visually-hidden" role="log" aria-live="polite" aria-atomic="true" aria-label="Latest serial message">
+              {serialTranscript[0] ?? "No serial messages yet."}
+            </div>
+            <details className="upload-advanced">
+              <summary>Advanced setup and diagnostics</summary>
+              <div className="upload-advanced-content">
             <div className={`upload-readiness ${uploadReadiness.readyToUpload ? "ready" : uploadReadiness.readyToCompile ? "compile" : "blocked"}`}>
               <div className="readiness-summary">
                 <strong>{uploadReadiness.title}</strong>
@@ -2761,7 +3501,14 @@ export default function App() {
                   {deviceWorkflow.nextLabel}
                 </button>
               </div>
-              <div className="device-flow-progress" aria-label="Real board setup progress">
+              <div
+                className="device-flow-progress"
+                role="progressbar"
+                aria-label="Real board setup progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={deviceWorkflow.progress}
+              >
                 <span style={{ width: `${deviceWorkflow.progress}%` }} />
               </div>
               <div className="device-flow-steps">
@@ -2797,7 +3544,7 @@ export default function App() {
             </div>
             <label className="fqbn-field">
               <span>Upload target FQBN</span>
-              <input value={selectedFqbn} onChange={(event) => setSelectedFqbn(event.target.value)} placeholder="arduino:avr:uno" />
+              <input value={selectedFqbn} onChange={(event) => selectUploadTarget(event.target.value)} placeholder="arduino:avr:uno" />
             </label>
             <div className={`board-core-note ${coreReady ? "ready" : selectedCore ? "pending" : "blocked"}`}>
               <Cpu size={16} />
@@ -2866,13 +3613,13 @@ export default function App() {
               </div>
             </div>
             <div className="board-search">
-              <input value={boardSearch} onChange={(event) => setBoardSearch(event.target.value)} placeholder="Search boards, e.g. nano esp32 mega" />
+              <BoardTargetSearchInput value={boardSearch} onChange={setBoardSearch} />
               <button disabled={workflowActionDisabled("search-target")} title="Search all Arduino CLI boards" onClick={searchBoards}>
                 <Search size={16} />
               </button>
             </div>
             {boardTargets.length > 0 && (
-              <select aria-label="Board target search results" value="" onChange={(event) => setSelectedFqbn(event.target.value)}>
+              <select aria-label="Board target search results" value="" onChange={(event) => selectUploadTarget(event.target.value)}>
                 <option value="">Use searched board target</option>
                 {boardTargets.map((target) => (
                   <option value={target.fqbn} key={target.fqbn}>
@@ -2914,13 +3661,13 @@ export default function App() {
                 const nextPort = event.target.value;
                 setSelectedPort(nextPort);
                 const match = ports.find((port) => port.address === nextPort);
-                if (match?.fqbn) setSelectedFqbn(match.fqbn);
+                if (match?.fqbn) selectUploadTarget(match.fqbn);
               }}
             >
               <option value="">Select port</option>
               {ports.map((port) => (
                 <option value={port.address} key={port.address}>
-                  {port.address} · {port.label}
+                  {port.address} · {port.label}{port.recognized ? "" : " · unidentified (manual choice)"}
                 </option>
               ))}
             </select>
@@ -2984,105 +3731,52 @@ export default function App() {
                 )}
               </div>
             </div>
-            <div className="agent-log">
+            <div className="agent-log" aria-label="Agent activity log">
               {agentLog.map((line, index) => (
                 <span key={`${line}-${index}`}>{line}</span>
               ))}
             </div>
+              </div>
+            </details>
           </section>
         </aside>
       </div>
 
       {newProjectOpen && (
-        <div className="modal-scrim" role="presentation" onMouseDown={() => setNewProjectOpen(false)}>
-          <section className="new-project-modal" role="dialog" aria-modal="true" aria-labelledby="new-project-title" onMouseDown={(event) => event.stopPropagation()}>
-            <button className="modal-close" aria-label="Close new project" onClick={() => setNewProjectOpen(false)}>
-              <X size={24} />
-            </button>
-            <span className="modal-kicker">New Project</span>
-            <h2 id="new-project-title">Project 1</h2>
-            <div className="project-style-cards" role="radiogroup" aria-label="Choose coding style">
-              {projectStyleOptions.map((option) => (
-                <button
-                  className={`project-style-card ${newProjectStyle === option.id ? "active" : ""}`}
-                  key={option.id}
-                  onClick={() => setNewProjectStyle(option.id)}
-                  role="radio"
-                  aria-checked={newProjectStyle === option.id}
-                >
-                  <span className="project-style-icon">
-                    {option.id === "code" ? <Code2 size={30} /> : <SquareStack size={30} />}
-                  </span>
-                  <strong>{option.title}</strong>
-                  <small>{option.kicker}</small>
-                  <span>{option.detail}</span>
-                </button>
-              ))}
-            </div>
-            <button className="create-project-button" onClick={createNewProject}>
-              Create
-            </button>
-          </section>
-        </div>
+        <NewProjectDialog
+          starters={starterCards}
+          styles={buildStyleOptions}
+          selectedStyle={newProjectStyle}
+          onStyleChange={setNewProjectStyle}
+          onSelectStarter={loadStarterFromDialog}
+          onCreateBlank={createNewProject}
+          onClose={closeNewProjectDialog}
+          returnFocusRef={newProjectButtonRef}
+        />
       )}
 
       {agentSetupOpen && (
-        <div className="modal-scrim" role="presentation" onMouseDown={() => setAgentSetupOpen(false)}>
-          <section className="agent-setup-modal" role="dialog" aria-modal="true" aria-labelledby="agent-setup-title" onMouseDown={(event) => event.stopPropagation()}>
-            <button className="modal-close" aria-label="Close agent setup" onClick={() => setAgentSetupOpen(false)}>
-              <X size={24} />
-            </button>
-            <span className="modal-kicker">Local Agent</span>
-            <h2 id="agent-setup-title">Program real Arduino boards</h2>
-            <p>
-              The public web app talks to a tiny localhost helper. Keep the helper running while you detect boards, compile, upload, or use the serial monitor.
-            </p>
-            <div className="agent-platform-tabs" role="tablist" aria-label="Choose setup platform">
-              {agentSetupPlatforms.map((platform) => (
-                <button
-                  className={agentSetupPlatform === platform.id ? "active" : ""}
-                  key={platform.id}
-                  role="tab"
-                  aria-selected={agentSetupPlatform === platform.id}
-                  onClick={() => setAgentSetupPlatform(platform.id)}
-                >
-                  {platform.label}
-                </button>
-              ))}
-            </div>
-            <div className="agent-copy-all">
-              <button onClick={() => void copyAgentSetupText(agentSetupScript, `${agentSetupPlatform} setup commands`)}>
-                <Clipboard size={15} />
-                Copy all commands
-              </button>
-              <a href={agentSetupDocsUrl} target="_blank" rel="noreferrer">
-                <ExternalLink size={15} />
-                Full setup doc
-              </a>
-            </div>
-            <div className="agent-setup-steps">
-              {agentSetupSteps.map((step, index) => (
-                <article className="agent-setup-step" key={step.id}>
-                  <em>{index + 1}</em>
-                  <span>
-                    <strong>{step.title}</strong>
-                    {step.detail}
-                    {step.command && <code>{step.command}</code>}
-                  </span>
-                  {step.command && (
-                    <button title={`Copy ${step.title}`} onClick={() => void copyAgentSetupText(step.command!, step.title)}>
-                      <Clipboard size={15} />
-                    </button>
-                  )}
-                </article>
-              ))}
-            </div>
-            <div className="agent-setup-check">
-              <strong>When it is running</strong>
-              <span>Return to the Board panel and click Check agent. The status should move from offline to Agent + CLI ready.</span>
-            </div>
-          </section>
-        </div>
+        <AgentSetupDialog
+          variant={isDesktopApp ? "desktop" : "web"}
+          selectedPlatform={agentSetupPlatform}
+          onPlatformChange={setAgentSetupPlatform}
+          onCopy={copyAgentSetupText}
+          desktopReadiness={isDesktopApp ? {
+            agentReady: agentOnline,
+            cliReady: Boolean(cliStatus?.available),
+            coreReady: desktopUnoProfileReady,
+            librariesReady: desktopLibrariesReady,
+            libraryDetail: libraryRequirements.length === 0
+              ? "No external libraries are needed for this project."
+              : libraryReadiness.detail,
+            busy: desktopSetupState === "running",
+            message: desktopUnoSupportReady
+              ? "Arduino Uno compiler and this project's libraries are verified."
+              : desktopSetupMessage
+          } : undefined}
+          onPrepareArduinoUno={isDesktopApp ? prepareDesktopArduinoSupport : undefined}
+          onClose={closeAgentSetupDialog}
+        />
       )}
     </main>
   );

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { collectDeviceWorkflow, type DeviceWorkflowInput } from "./deviceWorkflow";
+import { isDesktopAppUrl } from "./desktopArduinoSetup";
+
+const manualSetupInstruction = /npm|node\.?js|terminal|arduino_cli_path|install arduino cli|(?:start|run) (?:the )?(?:local |desktop )?agent/i;
 
 const baseInput: DeviceWorkflowInput = {
   agentOnline: true,
@@ -13,8 +16,14 @@ const baseInput: DeviceWorkflowInput = {
   coreReady: true,
   coreState: "idle",
   selectedPort: "/dev/cu.usbmodem101",
-  libraries: [],
-  librariesReady: true,
+  libraryReadiness: {
+    status: "not-required",
+    ready: true,
+    blocksCompile: false,
+    requirements: [],
+    installSpecs: [],
+    detail: "No external libraries needed."
+  },
   uploadReadiness: {
     title: "Ready to upload",
     detail: "Everything needed for a real board upload is in place.",
@@ -25,12 +34,49 @@ const baseInput: DeviceWorkflowInput = {
     items: []
   },
   compileState: "idle",
+  firmwareProofRequired: false,
+  firmwareProven: false,
   uploadState: "idle",
   serialOpen: false,
   wiringDiagnostics: []
 };
 
 describe("collectDeviceWorkflow", () => {
+  it("uses in-app recovery for packaged desktop and keeps hosted-web agent guidance", () => {
+    const desktopExperience = isDesktopAppUrl("abl://app/#workspace") ? "desktop" : "web";
+    const desktop = collectDeviceWorkflow({
+      ...baseInput,
+      experience: desktopExperience,
+      agentOnline: false,
+      cliStatus: null,
+      uploadReadiness: { ...baseInput.uploadReadiness, readyToCompile: false, readyToUpload: false }
+    });
+    const web = collectDeviceWorkflow({
+      ...baseInput,
+      experience: "web",
+      agentOnline: false,
+      cliStatus: null,
+      uploadReadiness: { ...baseInput.uploadReadiness, readyToCompile: false, readyToUpload: false }
+    });
+    const desktopToolFailure = collectDeviceWorkflow({
+      ...baseInput,
+      experience: desktopExperience,
+      cliStatus: {
+        available: false,
+        cli: "arduino-cli",
+        error: "Install Arduino CLI or set ARDUINO_CLI_PATH, then restart the agent."
+      },
+      uploadReadiness: { ...baseInput.uploadReadiness, readyToCompile: false, readyToUpload: false }
+    });
+
+    const desktopAgentDetail = desktop.steps.find((step) => step.id === "agent")?.detail ?? "";
+    const desktopToolDetail = desktopToolFailure.steps.find((step) => step.id === "agent")?.detail ?? "";
+    expect(`${desktopAgentDetail}\n${desktopToolDetail}`).not.toMatch(manualSetupInstruction);
+    expect(desktopAgentDetail).toContain("Arduino Blocks Lab");
+    expect(desktopToolDetail).toContain("Hardware Setup Status");
+    expect(web.steps.find((step) => step.id === "agent")?.detail).toBe("Start the local agent, then check again.");
+  });
+
   it("starts with checking the agent when the local helper is offline", () => {
     const workflow = collectDeviceWorkflow({
       ...baseInput,
@@ -106,6 +152,35 @@ describe("collectDeviceWorkflow", () => {
     expect(workflow.steps.find((step) => step.id === "upload")?.state).toBe("current");
   });
 
+  it("requires one compiled simulator run before an exact Uno upload", () => {
+    const workflow = collectDeviceWorkflow({
+      ...baseInput,
+      compileState: "success",
+      firmwareProofRequired: true,
+      firmwareProven: false
+    });
+
+    expect(workflow.nextAction).toBe("prove-firmware");
+    expect(workflow.nextLabel).toBe("Simulate & prove");
+    expect(workflow.steps.find((step) => step.id === "simulate-proof")).toMatchObject({
+      state: "current",
+      action: "prove-firmware"
+    });
+    expect(workflow.steps.find((step) => step.id === "upload")?.state).toBe("waiting");
+  });
+
+  it("moves from compiled proof to exact firmware upload", () => {
+    const workflow = collectDeviceWorkflow({
+      ...baseInput,
+      compileState: "success",
+      firmwareProofRequired: true,
+      firmwareProven: true
+    });
+
+    expect(workflow.nextAction).toBe("upload");
+    expect(workflow.steps.find((step) => step.id === "simulate-proof")?.state).toBe("done");
+  });
+
   it("keeps wiring warnings visible without taking over the next upload action", () => {
     const workflow = collectDeviceWorkflow({
       ...baseInput,
@@ -127,5 +202,48 @@ describe("collectDeviceWorkflow", () => {
     expect(workflow.nextAction).toBe("monitor");
     expect(workflow.steps.find((step) => step.id === "upload")?.state).toBe("done");
     expect(workflow.steps.find((step) => step.id === "monitor")?.state).toBe("current");
+  });
+
+  it("makes exact library installation the next action on an Uno version mismatch", () => {
+    const workflow = collectDeviceWorkflow({
+      ...baseInput,
+      libraryReadiness: {
+        status: "version-mismatch",
+        ready: false,
+        blocksCompile: true,
+        requirements: [{ name: "Servo", version: "1.3.0" }],
+        installSpecs: ["Servo@1.3.0"],
+        detail: "Servo needs 1.3.0; installed: 1.2.2."
+      },
+      uploadReadiness: { ...baseInput.uploadReadiness, readyToCompile: false, readyToUpload: false }
+    });
+
+    expect(workflow.nextAction).toBe("install-libraries");
+    expect(workflow.steps.find((step) => step.id === "libraries")).toMatchObject({ state: "current" });
+  });
+
+  it("does not let stale compile success hide an exact Uno library mismatch", () => {
+    const workflow = collectDeviceWorkflow({
+      ...baseInput,
+      compileState: "success",
+      firmwareProofRequired: true,
+      firmwareProven: true,
+      libraryReadiness: {
+        status: "version-mismatch",
+        ready: false,
+        blocksCompile: true,
+        requirements: [{ name: "Servo", version: "1.3.0" }],
+        installSpecs: ["Servo@1.3.0"],
+        detail: "Servo needs 1.3.0; installed: 1.2.2."
+      },
+      uploadReadiness: { ...baseInput.uploadReadiness, readyToCompile: false, readyToUpload: false }
+    });
+
+    expect(workflow.nextAction).toBe("install-libraries");
+    expect(workflow.steps.find((step) => step.id === "libraries")).toMatchObject({
+      state: "current",
+      detail: "Servo needs 1.3.0; installed: 1.2.2."
+    });
+    expect(workflow.steps.find((step) => step.id === "upload")?.state).toBe("waiting");
   });
 });

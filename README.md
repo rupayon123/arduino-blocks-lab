@@ -1,7 +1,7 @@
 <h1 align="center">Arduino Blocks Lab</h1>
 
 <p align="center">
-  <strong>Open-source Arduino block coding with Blockly, live Arduino C++ generation, and a local board upload agent.</strong>
+  <strong>Beginner-friendly Arduino block coding, transparent C++, exact Uno firmware simulation, and safe local USB upload.</strong>
 </p>
 
 <p align="center">
@@ -9,131 +9,146 @@
   |
   <a href="docs/agent-setup.md">Upload agent</a>
   |
+  <a href="docs/offline-web-app.md">Installable web app</a>
+  |
+  <a href="apps/desktop/README.md">Desktop app</a>
+  |
   <a href="ROADMAP.md">Roadmap</a>
   |
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
-Arduino Blocks Lab is inspired by the friendliness of LEGO SPIKE and styled around bright Arduino blue, but it targets real Arduino hardware, transparent generated code, and classroom-ready local uploads.
+Arduino Blocks Lab helps a first-time maker move from visual blocks to generated Arduino C++, a virtual circuit, and a real Arduino. It is inspired by the friendliness of LEGO SPIKE and Tinkercad, while keeping the code, firmware identity, and local upload process visible.
 
-## Main goal
+## Start with a working project
 
-Make Arduino Blocks Lab the easiest way for students and makers to go from visual blocks to real Arduino uploads.
+Choose **New Project** to see seven complete examples:
 
-- match the onboarding clarity of LEGO SPIKE for first-time builders,
-- keep generated Arduino C++ transparent and editable at every stage,
-- keep all real uploads on the local machine with Arduino CLI for reliability and trust,
-- scale to more boards, more sensors, and more lesson tracks without forcing platform lock-in.
+- Blink
+- External LED + Resistor
+- Button LED
+- Servo Knob
+- Distance Meter
+- Weather LCD
+- NeoPixel Glow
 
-## What is included
+There is also a real blank-project option for learners who want to add the board, parts, wiring, and blocks themselves. The workbench includes Blockly, live Arduino C++ generation, a visual wiring canvas, wiring diagnostics and repair suggestions, guided lessons, build guides, autosave, project files, and shareable project links.
 
-- React + Vite web app with Blockly, live Arduino C++ output, guided lesson sheets, teacher unit plans, project coach checklist, visual wiring canvas, printable build guides, auto pin planning, shareable project links, upload readiness checks, autosave, and project save/load.
-- Node local agent wrapping `arduino-cli` for board detection, Boards Manager package indexes, all Arduino CLI FQBN targets, library/core install, compile, upload, and serial monitor.
-- Shared TypeScript packages for block-pack schemas, the V1 hardware catalog, and Arduino C++ generation.
-- Persistent JSON hardware-pack gallery and import from files or URLs for community sensors, boards, lessons, wiring hints, and Arduino C++ snippets.
-- Built-in gallery packs for plant probes and common classroom sensors show how the catalog grows toward broader Arduino hardware coverage.
-- GitHub Pages deployment workflow for the public web app.
-- One-command local agent launcher that installs missing workspace packages, checks Arduino CLI, and starts the upload helper.
+## Two simulator modes
 
-## Why this should become better than the current options
+The two simulation choices answer different questions:
 
-- SPIKE-style friendliness, but for real Arduino hardware and open-source sensor packs.
-- Browser-based project building, with a local agent for real compile/upload instead of export-only sketches.
-- Project coach turns board, hardware, blocks, wiring, code, and upload state into beginner-friendly next steps.
-- Guided lesson sheets turn each mission into materials, concepts, activity steps, success checks, teacher notes, and a downloadable build guide.
-- Teacher unit plans summarize mission pacing, materials, concepts, libraries, prep notes, and lesson load into an exportable handout.
-- Mission path opens lessons in order, recommends the next activity, and shows remaining classroom pacing time.
-- Printable build guides turn each project into parts, component pins, wiring steps, library notes, checks, upload steps, and the generated sketch.
-- Shareable project links let a learner send a complete blocks-and-hardware project without accounts or cloud storage.
-- Hardware pack gallery plus URL install supports raw JSON URLs and common GitHub pack links so new sensors can be shared from public repos.
-- Board package index presets help teachers add ESP32, ESP8266, Pico/RP2040, and Adafruit board families without leaving the app.
-- Visual wiring canvas turns board pins, power rails, buses, and components into readable wire rows with conflict/error states.
-- Board-aware pin assistant can fix duplicate, invalid, analog, and PWM pin choices while showing a live pin usage map.
-- Wiring repair assistant translates pin conflicts into exact student-friendly repair steps and safe one-click pin moves.
-- Circuit Studio now grades simulator readiness, shows what Wokwi can export, adds breadboard preflight checks, and keeps virtual bench tests next to the 3D circuit plan.
-- Beginner-safe upload preflight shows the agent, Arduino CLI, board package index, board target, board core, USB port, libraries, and wiring state before compile/upload.
-- Board-core preflight lets teachers prepare the exact Arduino CLI core for the selected FQBN before class, while compile/upload still auto-prepares when needed.
-- Connection Doctor turns common Arduino CLI core, library, USB permission, and avrdude upload failures into a likely cause and next action.
-- Built-in serial console supports baud selection, line endings, command sending, and a focused transcript for sensor debugging.
-- Arduino C++ as the trusted generated output, plus Python and JavaScript previews for learning.
-- A public roadmap for wiring validation, simulator exports, mission-map lessons, and community hardware packs.
+- **Quick preview** runs the block program immediately in a deterministic teaching runtime. It is useful while learning and editing, but it is not compiled AVR firmware or a full electrical simulator.
+- **Compiled firmware** asks the local agent to compile the generated C++ for `arduino:avr:uno`, validates the returned Intel HEX and toolchain manifest, and runs that exact HEX in the browser's ATmega328P runtime.
 
-## Public web app
+The compiled runtime supports run, pause, step, reset, speed control, digital and analog inputs, GPIO state, and timestamped sketch serial output. Button LED exposes the pull-up button as Pressed/Released; Servo Knob reconstructs its commanded angle from real D9 pulses; Weather responds on the compiled DHT22 wire protocol and decodes the real PCF8574/HD44780 I2C stream; NeoPixel decodes every GRB pixel from the real 800 kHz D5 pulse train.
 
-The web app is designed to deploy from GitHub Pages. After the first successful `main` workflow run, it will be available at:
+This is deliberately **Uno-first**. The exact firmware path models the Uno CPU, GPIO, ADC, timers/PWM observations, USART, DHT11/DHT22, PCF8574-backed HD44780 LCDs, WS2812/NeoPixel frames, and Arduino Servo command pulses needed by the seven verified starters. It does not calculate voltage, current, component damage, breadboard parasitics, or every component protocol. Nano, Mega, additional boards, broader hardware packs, and Wokwi export remain useful planning/preview paths, but they do not currently have the same exact compiled-firmware fidelity claim.
 
-```text
-https://rupayon123.github.io/arduino-blocks-lab/
+## Compile and upload a real Uno
+
+Real compilation and USB access stay on the learner's computer through the loopback-only agent. Install Arduino CLI, then run the web app and agent together:
+
+```bash
+npm install
+brew install arduino-cli
+npm run dev
 ```
 
-The web app can create projects and generate Arduino C++ on its own. To program real USB boards from the public site, run the local agent below.
+The web app runs at `http://localhost:5173`; the local agent runs at `http://127.0.0.1:47631`. Open the agent address to see its local status page. More setup and troubleshooting are in [docs/agent-setup.md](docs/agent-setup.md).
 
-## Run it
+The trusted Uno flow is:
+
+1. Choose a starter or build a project, then inspect the generated Arduino C++.
+2. Select **Compiled firmware** and compile the exact sketch with the pinned Uno toolchain profile.
+3. Run the returned Intel HEX in Circuit Studio.
+4. Detect USB ports. A recognized Arduino may be selected automatically; unidentified serial ports stay visibly marked and are never auto-selected. Choose one manually only when you know it is the board.
+5. Request upload. The app and agent revalidate the source hash, firmware hash, target, toolchain, libraries, and selected port.
+6. Open the agent's local review page and approve the one upload. The approval is bound to that artifact, session, target, and port, is consumed once, and expires; changing any of them requires a new review.
+7. Retry from the app to upload the **same validated HEX that the simulator ran**. The exact-artifact path does not silently recompile before upload.
+
+The agent binds to `127.0.0.1` and accepts only explicit app origins. It uses argument-array process execution, bounded requests and output, private temporary files, exact core/library pins, and path-free receipts. If you intentionally host a separate copy, add only that exact origin:
+
+```bash
+ABL_ALLOWED_ORIGINS="https://your-site.example,http://localhost:5173" npm run agent
+```
+
+Run the hardware preflight after starting the agent:
+
+```bash
+npm run agent:preflight
+```
+
+`READY_FOR_REAL_UPLOAD_TEST=1` means Arduino CLI, the agent, and a recognized connected board are ready for a physical upload attempt. A port shown only as unidentified is a manual choice, not proof that it is an Arduino.
+
+## Installable web app and offline boundary
+
+The production HTTP(S) build includes an installable web manifest and a same-origin service worker. Each build injects its complete emitted asset inventory into the finished worker. After one successful online installation, the Build, Wire, Test, generated-code editor, compiled simulator, starter projects, hardware packs, and locally saved project data can reopen offline without first visiting each workspace.
+
+After a successful Uno compile, the browser also keeps a separate, bounded IndexedDB cache of the exact validated firmware artifact. A matching source hash, FQBN, library set, manifest, and Intel HEX can therefore restore Compiled firmware after a reload without contacting the compiler. The cache keeps at most six artifacts, rejects records larger than 384 KiB, deletes corrupt or mismatched entries, and falls back safely when IndexedDB is unavailable. The simulator labels a restoration as **Cached firmware restored**; a later physical upload still asks the local agent to revalidate the installed compiler, core, libraries, source, artifact, board, and port.
+
+Offline installation does not turn the browser into a native compiler or USB driver: a cache miss or first-time firmware compile, board discovery, USB upload, and real serial monitoring still require the agent and installed Arduino toolchain. The service worker never intercepts or caches localhost-agent traffic. Development mode and the Electron renderer do not register the service worker. See [docs/offline-web-app.md](docs/offline-web-app.md) for the two cache boundaries and verification rules.
+
+## Downloadable desktop build
+
+The Electron desktop target bundles the production workbench for macOS ARM64 and loads it from the locked `abl://app` origin. Build and smoke-test its development ZIP with:
+
+```bash
+npm run desktop:test
+npm run desktop:make
+npm run desktop:smoke
+```
+
+The ZIP is written to:
+
+```text
+apps/desktop/out/make/zip/darwin/arm64/Arduino Blocks Lab-darwin-arm64-0.1.0.zip
+```
+
+This is a local development artifact, not a public macOS release. It is not
+Developer ID signed or Apple-notarized, and the current build is ARM64-only. It
+bundles the secure localhost helper plus the official native ARM64 Arduino CLI
+1.5.1 with its GPL license and exact upstream tag source snapshot. That
+snapshot does not vendor the Go dependency source closure, so public
+redistribution compliance remains unreviewed. In the app, **Prepare
+Arduino Uno support** downloads the exact core and project libraries without
+Node.js, a repository clone, npm, or Terminal, then proves readiness before
+compile. Hosted-web setup remains the separate workflow above. See
+[apps/desktop/README.md](apps/desktop/README.md).
+
+## Development and verification
+
+Run the web app and agent:
 
 ```bash
 npm install
 npm run dev
 ```
 
-The web app runs on `http://localhost:5173`, and the local agent runs on `http://127.0.0.1:47631`.
-
-Install `arduino-cli` separately if you want compile/upload to real boards:
+Run the full TypeScript, test, and production-build checks:
 
 ```bash
-brew install arduino-cli
-npm run agent
-```
-
-The launcher installs missing npm packages on first run, checks for Arduino CLI, and starts the agent. Open `http://127.0.0.1:47631/` to see the local status page. The agent exposes a localhost API only. It lets the hosted web app add Boards Manager package URLs, detect boards, search Arduino CLI board targets, prepare cores and libraries, compile, upload, and open the serial monitor.
-
-More setup detail is in `docs/agent-setup.md`.
-
-## Local agent safety
-
-The upload agent binds to `127.0.0.1` only and rejects browser requests from unknown origins. By default, only the public app at `https://rupayon123.github.io` plus local Vite preview/dev origins can call compile, upload, package-index, or serial endpoints. Boards Manager package indexes are restricted to HTTPS URLs.
-
-If you intentionally host your own copy of the web app, start the agent with an explicit allowlist:
-
-```bash
-ABL_ALLOWED_ORIGINS="https://your-site.example,http://localhost:5173" npm run agent
-```
-
-## Real-device readiness check
-
-This repository is already wired for actual upload testing. The blocker is your machine setup, not the web flow.
-
-- `arduino-cli` must be installed and on `PATH` (`arduino-cli version`).
-- The local agent must be running (`npm run agent`).
-- A compatible Arduino should be connected and detected by `arduino-cli board list`.
-- For USB uploads, select the detected port in the Board panel.
-
-If those checks pass, you can go from a blocks project to compile/upload in one flow:
-
-1. Open project (for example Blink).
-2. Set board to Uno/Nano/Mega in the board picker.
-3. Click compile.
-4. Click upload and choose your detected serial port.
-5. Open monitor for runtime feedback.
-
-Current local status: `arduino-cli` is missing on this machine, so compile/upload cannot run yet until installed.
-
-Run the preflight command after agent startup to confirm you can flash real hardware:
-
-```bash
-npm run agent:preflight
-```
-
-When it prints `READY_FOR_REAL_UPLOAD_TEST=1`, your machine is ready for a real upload test.
-
-## Test it
-
-```bash
+npm run typecheck
 npm test
 npm run build
 ```
 
-## Open source
+Compile and execute the seven golden Uno projects against Arduino CLI and the AVR runtime:
 
-Arduino Blocks Lab is released under the MIT License. Contributions can add new block packs through the extension format in `docs/extension-format.md`; examples live in `examples/extensions/soil-moisture-pack.json` and `examples/extensions/classroom-sensors-pack.json`.
+```bash
+npx tsx scripts/verify-golden-firmware.mts
+```
 
-See `ROADMAP.md` and `CONTRIBUTING.md` for the next build targets.
+That golden command requires Arduino CLI plus the pinned AVR core and libraries described in [docs/agent-setup.md](docs/agent-setup.md). It verifies Blink, External LED, Button LED, Servo Knob, HC-SR04, DHT22 + I2C LCD, and NeoPixel behavior from real compiled HEX.
+
+## Current proof and release boundary
+
+The web build, automated suites, desktop package/smoke checks, and seven-project compile-to-HEX simulator verification can be run in this workspace. **No physical Arduino Uno is currently connected here, so a real USB flash and on-board behavior have not been proved in this workspace.** Plugging in a board and completing the confirmation/upload/device-observation gate is still required.
+
+The current changes have also not been publicly published. The repository contains a GitHub Pages workflow, but a hosted release must be built and verified from the intended published commit. The desktop ZIP now includes the verified Blocks Lab icon and license payloads; it still needs Developer ID signing, Apple notarization, and fresh signed-artifact validation before it can be presented as a public macOS release.
+
+## Open source and extensions
+
+Arduino Blocks Lab is released under the MIT License. Hardware and lesson packs can add boards, sensors, wiring hints, lessons, and code-generation snippets without changing the editor. See [docs/extension-format.md](docs/extension-format.md), [examples/extensions/soil-moisture-pack.json](examples/extensions/soil-moisture-pack.json), and [examples/extensions/classroom-sensors-pack.json](examples/extensions/classroom-sensors-pack.json).
+
+See [ROADMAP.md](ROADMAP.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for planned work and contribution guidance.

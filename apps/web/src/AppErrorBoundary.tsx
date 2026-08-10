@@ -2,6 +2,7 @@ import React from "react";
 
 type Props = {
   children: React.ReactNode;
+  onReload: () => void;
 };
 
 type State = {
@@ -31,7 +32,7 @@ export default class AppErrorBoundary extends React.Component<Props, State> {
             The app kept the screen alive instead of going blank. Reload the workspace and, if it happens again, the message below is the useful clue.
           </p>
           <pre>{this.state.error.message}</pre>
-          <button onClick={() => window.location.reload()}>Reload workspace</button>
+          <button onClick={this.props.onReload}>Reload workspace</button>
         </section>
       </main>
     );

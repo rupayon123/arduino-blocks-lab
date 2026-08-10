@@ -26,7 +26,7 @@ describe("teacher unit plan", () => {
     expect(markdown).toContain("Suggested sessions:");
     expect(markdown).toContain("## Teacher Prep");
     expect(markdown).toContain("### 1. First Blink");
-    expect(markdown).toContain("### 2. Button Switch");
-    expect(markdown).toContain("1 block");
+    expect(markdown).toContain("### 2. External LED");
+    expect(markdown).toContain("4 blocks");
   });
 });

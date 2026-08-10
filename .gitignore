@@ -6,6 +6,10 @@ coverage
 .DS_Store
 work
 outputs
+apps/desktop/out
+apps/desktop/renderer
+apps/desktop/generated
 arduino-cli.yaml
 *.hex
+!packages/avr-simulator/fixtures/BlinkUno/BlinkUno.ino.hex
 *.elf

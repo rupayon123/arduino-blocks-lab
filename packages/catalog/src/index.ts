@@ -1,13 +1,18 @@
 import type {
   BlockDefinition,
+  BoardPinDirection,
   BoardDefinition,
   Catalog,
+  ComponentCapabilities,
   ComponentDefinition,
   ComponentInstance,
+  ComponentSimulationDescriptor,
+  ComponentVisualDescriptor,
   ExtensionManifest,
   LessonDefinition,
   LessonStep,
   LibraryDependency,
+  PartProperties,
   PinMap,
   ProjectDocument
 } from "@abl/block-schema";
@@ -48,7 +53,61 @@ export const boards: BoardDefinition[] = [
   }
 ];
 
-const c = (definition: ComponentDefinition) => definition;
+const WOKWI_ELEMENTS_VERSION = "1.9.2";
+
+const wokwiVisual = (
+  rendererId: string,
+  options: {
+    renderer?: ComponentVisualDescriptor["renderer"];
+    properties?: PartProperties;
+    approximationReason?: string;
+  } = {}
+): Pick<ComponentDefinition, "capabilities" | "visual"> => ({
+  capabilities: {
+    visual: options.approximationReason
+      ? {
+          state: "partial",
+          reason: options.approximationReason,
+          features: ["locally bundled", "breadboard visual"]
+        }
+      : {
+          state: "supported",
+          features: ["locally bundled", "breadboard visual"]
+        },
+    simulation: {
+      state: "partial",
+      reason: "Arduino Blocks Lab drives this visual from its own teaching runtime; the renderer does not provide electrical simulation."
+    }
+  },
+  visual: {
+    renderer: options.renderer ?? "web-component",
+    rendererId,
+    version: WOKWI_ELEMENTS_VERSION,
+    ...(options.properties ? { properties: options.properties } : {})
+  }
+});
+
+const c = (definition: ComponentDefinition): ComponentDefinition => ({
+  ...definition,
+  capabilities: definition.capabilities ?? {
+    visual: {
+      state: "partial",
+      reason: "The current circuit studio uses a generic educational part renderer."
+    },
+    simulation: {
+      state: "partial",
+      reason: "The current runtime models supported teaching behaviors rather than full electrical behavior."
+    }
+  },
+  visual: definition.visual ?? {
+    renderer: "builtin",
+    rendererId: "circuit-studio-generic"
+  },
+  simulation: definition.simulation ?? {
+    kind: "custom",
+    modelId: `ir.${definition.id}`
+  }
+});
 
 export const components: ComponentDefinition[] = [
   c({
@@ -58,14 +117,47 @@ export const components: ComponentDefinition[] = [
     description: "Single digital LED output.",
     defaultPins: { signal: 13 },
     pinLabels: { signal: "Digital pin", ground: "GND" },
+    boardPinDirections: { signal: "output", ground: "ground" },
     wiring: [
       { label: "Signal", from: "long LED leg through 220 ohm resistor", to: "D{{pins.signal}}" },
       { label: "Ground", from: "short LED leg", to: "GND" }
     ],
+    ...wokwiVisual("wokwi-led"),
     runtime: {
       setup: ["pinMode({{pins.signal}}, OUTPUT);"]
     },
     simulatorHints: ["Use Wokwi LED or a real 5mm LED with a resistor."]
+  }),
+  c({
+    id: "resistor",
+    name: "Resistor",
+    category: "power",
+    description: "Current-limiting resistor for LEDs and safe signal wiring.",
+    defaultPins: { a: "NC", b: "NC", resistance: 220 },
+    pinLabels: { a: "Lead 1", b: "Lead 2", resistance: "Resistance (ohms)" },
+    boardPinDirections: { a: "bidirectional", b: "bidirectional", resistance: "configuration" },
+    wiring: [
+      { label: "Lead 1", from: "either resistor lead", to: "signal or power-side net" },
+      { label: "Lead 2", from: "the other resistor lead", to: "the LED or load" }
+    ],
+    ...wokwiVisual("wokwi-resistor", { properties: { value: "220" } }),
+    capabilities: {
+      visual: {
+        state: "supported",
+        features: ["locally bundled", "breadboard visual", "value label"]
+      },
+      simulation: {
+        state: "partial",
+        reason: "The teaching runtime validates series placement and resistance ranges; it does not solve continuous analog current."
+      }
+    },
+    simulation: {
+      kind: "analog",
+      modelId: "electrical.resistor",
+      version: "1.0.0",
+      parameters: { resistance: 220 }
+    },
+    simulatorHints: ["Use 220 to 1000 ohms for a typical indicator LED on a 5V Arduino."]
   }),
   c({
     id: "rgb-led",
@@ -74,6 +166,7 @@ export const components: ComponentDefinition[] = [
     description: "Three PWM pins control red, green, and blue.",
     defaultPins: { red: 9, green: 10, blue: 11 },
     pinLabels: { red: "Red PWM", green: "Green PWM", blue: "Blue PWM", ground: "GND" },
+    boardPinDirections: { red: "output", green: "output", blue: "output", ground: "ground" },
     wiring: [
       { label: "Red", from: "red leg through resistor", to: "D{{pins.red}}" },
       { label: "Green", from: "green leg through resistor", to: "D{{pins.green}}" },
@@ -89,12 +182,14 @@ export const components: ComponentDefinition[] = [
     name: "Button",
     category: "input",
     description: "Momentary pushbutton using the internal pull-up resistor.",
-    defaultPins: { signal: 2 },
+    defaultPins: { signal: 2, ground: "GND" },
     pinLabels: { signal: "Digital pin", ground: "GND" },
+    boardPinDirections: { signal: "input-pullup", ground: "ground" },
     wiring: [
       { label: "Signal", from: "one side of button", to: "D{{pins.signal}}" },
       { label: "Ground", from: "opposite side", to: "GND" }
     ],
+    ...wokwiVisual("wokwi-pushbutton"),
     runtime: {
       setup: ["pinMode({{pins.signal}}, INPUT_PULLUP);"]
     }
@@ -106,6 +201,8 @@ export const components: ComponentDefinition[] = [
     description: "Analog knob value from 0 to 1023.",
     defaultPins: { signal: "A0", power: "5V", ground: "GND" },
     pinLabels: { signal: "Analog pin", power: "5V", ground: "GND" },
+    boardPinDirections: { signal: "input", power: "power", ground: "ground" },
+    ...wokwiVisual("wokwi-potentiometer"),
     wiring: [
       { label: "Signal", from: "middle pin", to: "{{pins.signal}}" },
       { label: "Power", from: "outer pin", to: "5V" },
@@ -119,6 +216,7 @@ export const components: ComponentDefinition[] = [
     description: "Piezo buzzer tone output.",
     defaultPins: { signal: 8 },
     pinLabels: { signal: "Digital pin", ground: "GND" },
+    boardPinDirections: { signal: "output", ground: "ground" },
     wiring: [
       { label: "Signal", from: "positive buzzer pin", to: "D{{pins.signal}}" },
       { label: "Ground", from: "negative buzzer pin", to: "GND" }
@@ -134,16 +232,18 @@ export const components: ComponentDefinition[] = [
     description: "Standard hobby servo angle control.",
     defaultPins: { signal: 9, power: "5V", ground: "GND" },
     pinLabels: { signal: "PWM pin", power: "5V", ground: "GND" },
+    boardPinDirections: { signal: "output", power: "power", ground: "ground" },
     wiring: [
       { label: "Signal", from: "orange/yellow wire", to: "D{{pins.signal}}" },
       { label: "Power", from: "red wire", to: "5V" },
       { label: "Ground", from: "brown/black wire", to: "GND" }
     ],
+    ...wokwiVisual("wokwi-servo"),
     runtime: {
       includes: ["#include <Servo.h>"],
       globals: ["Servo {{id}};"],
       setup: ["{{id}}.attach({{pins.signal}});"],
-      libraries: [{ name: "Servo" }]
+      libraries: [{ name: "Servo", installName: "Servo", version: "1.3.0" }]
     }
   }),
   c({
@@ -153,6 +253,7 @@ export const components: ComponentDefinition[] = [
     description: "Simple two-direction motor driver channel.",
     defaultPins: { in1: 5, in2: 6, enable: 3 },
     pinLabels: { in1: "IN1", in2: "IN2", enable: "PWM enable" },
+    boardPinDirections: { in1: "output", in2: "output", enable: "output" },
     wiring: [
       { label: "IN1", from: "driver IN1", to: "D{{pins.in1}}" },
       { label: "IN2", from: "driver IN2", to: "D{{pins.in2}}" },
@@ -167,14 +268,16 @@ export const components: ComponentDefinition[] = [
     name: "Ultrasonic HC-SR04",
     category: "sensor",
     description: "Distance sensor with trigger and echo pins.",
-    defaultPins: { trigger: 6, echo: 7 },
+    defaultPins: { trigger: 6, echo: 7, power: "5V", ground: "GND" },
     pinLabels: { trigger: "Trigger", echo: "Echo", power: "5V", ground: "GND" },
+    boardPinDirections: { trigger: "output", echo: "input", power: "power", ground: "ground" },
     wiring: [
       { label: "Trig", from: "TRIG", to: "D{{pins.trigger}}" },
       { label: "Echo", from: "ECHO", to: "D{{pins.echo}}" },
       { label: "Power", from: "VCC", to: "5V" },
       { label: "Ground", from: "GND", to: "GND" }
     ],
+    ...wokwiVisual("wokwi-hc-sr04"),
     runtime: {
       setup: ["pinMode({{pins.trigger}}, OUTPUT);", "pinMode({{pins.echo}}, INPUT);"]
     }
@@ -186,16 +289,23 @@ export const components: ComponentDefinition[] = [
     description: "Basic temperature and humidity sensor.",
     defaultPins: { signal: 4, type: "DHT11" },
     pinLabels: { signal: "Digital pin", power: "5V", ground: "GND" },
+    boardPinDirections: { signal: "bidirectional", type: "configuration", power: "power", ground: "ground" },
     wiring: [
       { label: "Signal", from: "DATA", to: "D{{pins.signal}}" },
       { label: "Power", from: "VCC", to: "5V" },
       { label: "Ground", from: "GND", to: "GND" }
     ],
+    ...wokwiVisual("wokwi-dht22", {
+      approximationReason: "Wokwi Elements 1.9.2 has no DHT11 element, so the locally bundled DHT22 shape is used as a visual approximation only."
+    }),
     runtime: {
       includes: ["#include <DHT.h>"],
       globals: ["DHT {{id}}({{pins.signal}}, {{pins.type}});"],
       setup: ["{{id}}.begin();"],
-      libraries: [{ name: "DHT sensor library", installName: "DHT sensor library" }]
+      libraries: [
+        { name: "DHT sensor library", installName: "DHT sensor library", version: "1.4.7" },
+        { name: "Adafruit Unified Sensor", installName: "Adafruit Unified Sensor", version: "1.1.15" }
+      ]
     }
   }),
   c({
@@ -205,16 +315,21 @@ export const components: ComponentDefinition[] = [
     description: "More accurate temperature and humidity sensor.",
     defaultPins: { signal: 4, type: "DHT22" },
     pinLabels: { signal: "Digital pin", power: "5V", ground: "GND" },
+    boardPinDirections: { signal: "bidirectional", type: "configuration", power: "power", ground: "ground" },
     wiring: [
       { label: "Signal", from: "DATA", to: "D{{pins.signal}}" },
       { label: "Power", from: "VCC", to: "5V" },
       { label: "Ground", from: "GND", to: "GND" }
     ],
+    ...wokwiVisual("wokwi-dht22"),
     runtime: {
       includes: ["#include <DHT.h>"],
       globals: ["DHT {{id}}({{pins.signal}}, {{pins.type}});"],
       setup: ["{{id}}.begin();"],
-      libraries: [{ name: "DHT sensor library", installName: "DHT sensor library" }]
+      libraries: [
+        { name: "DHT sensor library", installName: "DHT sensor library", version: "1.4.7" },
+        { name: "Adafruit Unified Sensor", installName: "Adafruit Unified Sensor", version: "1.1.15" }
+      ]
     }
   }),
   c({
@@ -224,6 +339,7 @@ export const components: ComponentDefinition[] = [
     description: "Analog light level sensor.",
     defaultPins: { signal: "A1", power: "5V", ground: "GND" },
     pinLabels: { signal: "Analog pin", power: "5V", ground: "GND" },
+    boardPinDirections: { signal: "input", power: "power", ground: "ground" },
     wiring: [
       { label: "Signal", from: "voltage divider middle", to: "{{pins.signal}}" },
       { label: "Power", from: "one side", to: "5V" },
@@ -237,6 +353,7 @@ export const components: ComponentDefinition[] = [
     description: "Digital motion detection sensor.",
     defaultPins: { signal: 3 },
     pinLabels: { signal: "Digital pin", power: "5V", ground: "GND" },
+    boardPinDirections: { signal: "input", power: "power", ground: "ground" },
     wiring: [
       { label: "Signal", from: "OUT", to: "D{{pins.signal}}" },
       { label: "Power", from: "VCC", to: "5V" },
@@ -253,6 +370,7 @@ export const components: ComponentDefinition[] = [
     description: "Two analog axes plus a button.",
     defaultPins: { x: "A2", y: "A3", button: 12 },
     pinLabels: { x: "X axis", y: "Y axis", button: "Button" },
+    boardPinDirections: { x: "input", y: "input", button: "input-pullup" },
     wiring: [
       { label: "X", from: "VRx", to: "{{pins.x}}" },
       { label: "Y", from: "VRy", to: "{{pins.y}}" },
@@ -269,17 +387,27 @@ export const components: ComponentDefinition[] = [
     description: "Two-line character display over I2C.",
     defaultPins: { address: "0x27", columns: 16, rows: 2 },
     pinLabels: { address: "I2C address", sda: "SDA", scl: "SCL" },
+    boardPinDirections: {
+      address: "configuration",
+      columns: "configuration",
+      rows: "configuration",
+      sda: "bus",
+      scl: "bus",
+      power: "power",
+      ground: "ground"
+    },
     wiring: [
       { label: "SDA", from: "SDA", to: "board SDA" },
       { label: "SCL", from: "SCL", to: "board SCL" },
       { label: "Power", from: "VCC", to: "5V" },
       { label: "Ground", from: "GND", to: "GND" }
     ],
+    ...wokwiVisual("wokwi-lcd1602", { properties: { pins: "i2c" } }),
     runtime: {
       includes: ["#include <Wire.h>", "#include <LiquidCrystal_I2C.h>"],
       globals: ["LiquidCrystal_I2C {{id}}({{pins.address}}, {{pins.columns}}, {{pins.rows}});"],
       setup: ["{{id}}.init();", "{{id}}.backlight();"],
-      libraries: [{ name: "LiquidCrystal I2C", installName: "LiquidCrystal I2C" }]
+      libraries: [{ name: "LiquidCrystal I2C", installName: "LiquidCrystal I2C", version: "1.1.2" }]
     }
   }),
   c({
@@ -289,6 +417,15 @@ export const components: ComponentDefinition[] = [
     description: "128x64 OLED display over I2C.",
     defaultPins: { address: "0x3C", width: 128, height: 64 },
     pinLabels: { address: "I2C address", sda: "SDA", scl: "SCL" },
+    boardPinDirections: {
+      address: "configuration",
+      width: "configuration",
+      height: "configuration",
+      sda: "bus",
+      scl: "bus",
+      power: "power",
+      ground: "ground"
+    },
     wiring: [
       { label: "SDA", from: "SDA", to: "board SDA" },
       { label: "SCL", from: "SCL", to: "board SCL" },
@@ -312,16 +449,18 @@ export const components: ComponentDefinition[] = [
     description: "WS2812/NeoPixel LEDs.",
     defaultPins: { signal: 5, count: 8 },
     pinLabels: { signal: "Digital pin", count: "LED count", power: "5V", ground: "GND" },
+    boardPinDirections: { signal: "output", count: "configuration", power: "power", ground: "ground" },
     wiring: [
       { label: "Data", from: "DIN", to: "D{{pins.signal}}" },
       { label: "Power", from: "5V", to: "external 5V" },
       { label: "Ground", from: "GND", to: "shared GND" }
     ],
+    ...wokwiVisual("wokwi-neopixel-strip-composite", { renderer: "custom" }),
     runtime: {
       includes: ["#include <Adafruit_NeoPixel.h>"],
       globals: ["Adafruit_NeoPixel {{id}}({{pins.count}}, {{pins.signal}}, NEO_GRB + NEO_KHZ800);"],
       setup: ["{{id}}.begin();", "{{id}}.show();"],
-      libraries: [{ name: "Adafruit NeoPixel", installName: "Adafruit NeoPixel" }]
+      libraries: [{ name: "Adafruit NeoPixel", installName: "Adafruit NeoPixel", version: "1.15.5" }]
     }
   }),
   c({
@@ -331,6 +470,7 @@ export const components: ComponentDefinition[] = [
     description: "Digital relay module output.",
     defaultPins: { signal: 7 },
     pinLabels: { signal: "Digital pin", power: "5V", ground: "GND" },
+    boardPinDirections: { signal: "output", power: "power", ground: "ground" },
     wiring: [
       { label: "Signal", from: "IN", to: "D{{pins.signal}}" },
       { label: "Power", from: "VCC", to: "5V" },
@@ -347,6 +487,7 @@ export const components: ComponentDefinition[] = [
     description: "Infrared remote receiver.",
     defaultPins: { signal: 11 },
     pinLabels: { signal: "Digital pin", power: "5V", ground: "GND" },
+    boardPinDirections: { signal: "input", power: "power", ground: "ground" },
     wiring: [
       { label: "Signal", from: "OUT", to: "D{{pins.signal}}" },
       { label: "Power", from: "VCC", to: "5V" },
@@ -413,25 +554,52 @@ function instance(componentId: string, label?: string, pins?: PinMap): Component
   return { ...created, pins: { ...created.pins, ...pins } };
 }
 
-const blinkLed = instance("led", "Built-in LED", { signal: 13 });
+const blinkLed = {
+  ...instance("led", "Built-in LED", { signal: 13 }),
+  values: { builtIn: true }
+};
 const button = instance("button", "Start Button", { signal: 2 });
 const servo = instance("servo", "Arm Servo", { signal: 9 });
-const pot = instance("potentiometer", "Control Knob", { signal: "A0" });
+const pot = {
+  ...instance("potentiometer", "Control Knob", { signal: "A0" }),
+  values: { resistanceOhms: 10_000 }
+};
 const ultrasonic = instance("ultrasonic-hcsr04", "Distance Sensor", { trigger: 6, echo: 7 });
-const dht = instance("dht22", "Weather Sensor", { signal: 4, type: "DHT22" });
-const lcd = instance("lcd-1602-i2c", "Status LCD");
-const strip = instance("neopixel-strip", "Light Strip", { signal: 5, count: 8 });
+const dht = {
+  ...instance("dht22", "Weather Sensor", { signal: 4, type: "DHT22", power: "5V", ground: "GND" }),
+  values: { temperatureC: 22, humidity: 45 }
+};
+const lcd = instance("lcd-1602-i2c", "Status LCD", {
+  address: "0x27",
+  columns: 16,
+  rows: 2,
+  sda: "A4",
+  scl: "A5",
+  power: "5V",
+  ground: "GND"
+});
+const strip = instance("neopixel-strip", "Light Strip", { signal: 5, count: 8, power: "5V", ground: "GND" });
+const buttonLed = instance("led", "Button LED", { signal: 8, ground: "GND" });
+const buttonLedResistor = instance("resistor", "Button LED Resistor", { a: 8, b: "NC", resistance: 220 });
+const externalLed = instance("led", "External LED", { signal: 8, ground: "GND" });
+const externalLedResistor = instance("resistor", "LED Resistor", { a: 8, b: "NC", resistance: 220 });
 
 function project(base: Omit<ProjectDocument, "schemaVersion" | "boardId"> & Partial<Pick<ProjectDocument, "boardId">>): ProjectDocument {
   return {
-    schemaVersion: "1.0.0",
+    schemaVersion: "2.0.0",
     boardId: base.boardId ?? "arduino-uno",
     ...base
   };
 }
 
+function goldenProject(document: ProjectDocument): ProjectDocument {
+  return document;
+}
+
 export const starterProjects = {
-  blink: project({
+  blink: goldenProject({
+    schemaVersion: "2.0.0",
+    boardId: "arduino-uno",
     name: "Blink",
     components: [blinkLed],
     program: [
@@ -439,22 +607,268 @@ export const starterProjects = {
       { kind: "delay", ms: 1000 },
       { kind: "digital-write", componentId: blinkLed.id, value: "LOW" },
       { kind: "delay", ms: 1000 }
+    ],
+    nets: []
+  }),
+  externalLed: goldenProject({
+    schemaVersion: "2.0.0",
+    boardId: "arduino-uno",
+    name: "External LED + Resistor",
+    components: [externalLed, externalLedResistor],
+    program: [
+      { kind: "digital-write", componentId: externalLed.id, value: "HIGH" },
+      { kind: "delay", ms: 500 },
+      { kind: "digital-write", componentId: externalLed.id, value: "LOW" },
+      { kind: "delay", ms: 500 }
+    ],
+    pinAssignments: [
+      { id: "external-led-resistor-drive", componentId: externalLedResistor.id, pin: "a", boardPin: "8" },
+      { id: "external-led-ground-return", componentId: externalLed.id, pin: "ground", boardPin: "GND" }
+    ],
+    connections: [
+      { id: "external-led-resistor-drive", componentId: externalLedResistor.id, pin: "a", boardPin: "8" },
+      { id: "external-led-ground-return", componentId: externalLed.id, pin: "ground", boardPin: "GND" }
+    ],
+    nets: [
+      {
+        id: "external-led-drive",
+        label: "D8 through resistor",
+        endpoints: [
+          { id: "external-led-d8", kind: "board-pin", boardId: "arduino-uno", pin: "8" },
+          { id: "external-led-r-a", kind: "component-pin", componentId: externalLedResistor.id, pin: "a" }
+        ],
+        wires: [
+          {
+            id: "external-led-wire-drive",
+            fromEndpointId: "external-led-d8",
+            toEndpointId: "external-led-r-a",
+            color: "#ef4444",
+            controlPoints: []
+          }
+        ]
+      },
+      {
+        id: "external-led-series",
+        label: "Resistor to LED anode",
+        endpoints: [
+          { id: "external-led-r-b", kind: "component-pin", componentId: externalLedResistor.id, pin: "b" },
+          { id: "external-led-anode", kind: "component-pin", componentId: externalLed.id, pin: "signal" }
+        ],
+        wires: [
+          {
+            id: "external-led-wire-series",
+            fromEndpointId: "external-led-r-b",
+            toEndpointId: "external-led-anode",
+            color: "#ef4444",
+            controlPoints: []
+          }
+        ]
+      },
+      {
+        id: "external-led-ground",
+        label: "LED cathode to ground",
+        endpoints: [
+          { id: "external-led-cathode", kind: "component-pin", componentId: externalLed.id, pin: "ground" },
+          { id: "external-led-gnd", kind: "board-pin", boardId: "arduino-uno", pin: "GND" }
+        ],
+        wires: [
+          {
+            id: "external-led-wire-ground",
+            fromEndpointId: "external-led-cathode",
+            toEndpointId: "external-led-gnd",
+            color: "#111827",
+            controlPoints: []
+          }
+        ]
+      }
     ]
   }),
-  buttonLed: project({
+  buttonLed: goldenProject({
+    schemaVersion: "2.0.0",
+    boardId: "arduino-uno",
     name: "Button LED",
-    components: [button, blinkLed],
-    program: [{ kind: "button-controls-led", buttonId: button.id, ledId: blinkLed.id }]
+    components: [button, buttonLed, buttonLedResistor],
+    program: [{ kind: "button-controls-led", buttonId: button.id, ledId: buttonLed.id }],
+    pinAssignments: [
+      { id: "button-signal", componentId: button.id, pin: "signal", boardPin: "2" },
+      { id: "button-led-resistor-drive", componentId: buttonLedResistor.id, pin: "a", boardPin: "8" },
+      { id: "button-ground", componentId: button.id, pin: "ground", boardPin: "GND" },
+      { id: "button-led-ground", componentId: buttonLed.id, pin: "ground", boardPin: "GND" }
+    ],
+    connections: [
+      { id: "button-signal", componentId: button.id, pin: "signal", boardPin: "2" },
+      { id: "button-led-resistor-drive", componentId: buttonLedResistor.id, pin: "a", boardPin: "8" },
+      { id: "button-ground", componentId: button.id, pin: "ground", boardPin: "GND" },
+      { id: "button-led-ground", componentId: buttonLed.id, pin: "ground", boardPin: "GND" }
+    ],
+    nets: [
+      {
+        id: "button-input-net",
+        label: "Button input D2",
+        endpoints: [
+          { id: "button-d2", kind: "board-pin", boardId: "arduino-uno", pin: "2" },
+          { id: "button-signal-pin", kind: "component-pin", componentId: button.id, pin: "signal" }
+        ],
+        wires: [{ id: "button-input-wire", fromEndpointId: "button-d2", toEndpointId: "button-signal-pin", color: "#16a34a", controlPoints: [] }]
+      },
+      {
+        id: "button-led-drive",
+        label: "D8 through resistor",
+        endpoints: [
+          { id: "button-led-d8", kind: "board-pin", boardId: "arduino-uno", pin: "8" },
+          { id: "button-led-r-a", kind: "component-pin", componentId: buttonLedResistor.id, pin: "a" }
+        ],
+        wires: [{ id: "button-led-drive-wire", fromEndpointId: "button-led-d8", toEndpointId: "button-led-r-a", color: "#ef4444", controlPoints: [] }]
+      },
+      {
+        id: "button-led-series",
+        label: "Resistor to LED anode",
+        endpoints: [
+          { id: "button-led-r-b", kind: "component-pin", componentId: buttonLedResistor.id, pin: "b" },
+          { id: "button-led-anode", kind: "component-pin", componentId: buttonLed.id, pin: "signal" }
+        ],
+        wires: [{ id: "button-led-series-wire", fromEndpointId: "button-led-r-b", toEndpointId: "button-led-anode", color: "#ef4444", controlPoints: [] }]
+      },
+      {
+        id: "button-ground-net",
+        label: "Shared ground",
+        endpoints: [
+          { id: "button-gnd-board", kind: "board-pin", boardId: "arduino-uno", pin: "GND" },
+          { id: "button-gnd-pin", kind: "component-pin", componentId: button.id, pin: "ground" },
+          { id: "button-led-cathode", kind: "component-pin", componentId: buttonLed.id, pin: "ground" }
+        ],
+        wires: [
+          { id: "button-ground-wire", fromEndpointId: "button-gnd-board", toEndpointId: "button-gnd-pin", color: "#111827", controlPoints: [] },
+          { id: "button-led-ground-wire", fromEndpointId: "button-gnd-board", toEndpointId: "button-led-cathode", color: "#111827", controlPoints: [] }
+        ]
+      }
+    ]
   }),
-  servoKnob: project({
+  servoKnob: goldenProject({
+    schemaVersion: "2.0.0",
+    boardId: "arduino-uno",
     name: "Servo Knob",
     components: [pot, servo],
-    program: [{ kind: "potentiometer-controls-servo", potentiometerId: pot.id, servoId: servo.id }]
+    program: [{ kind: "potentiometer-controls-servo", potentiometerId: pot.id, servoId: servo.id }],
+    pinAssignments: [
+      { id: "servo-knob-wiper", componentId: pot.id, pin: "signal", boardPin: "A0" },
+      { id: "servo-knob-signal", componentId: servo.id, pin: "signal", boardPin: "9" },
+      { id: "servo-knob-pot-power", componentId: pot.id, pin: "power", boardPin: "5V" },
+      { id: "servo-knob-servo-power", componentId: servo.id, pin: "power", boardPin: "5V" },
+      { id: "servo-knob-pot-ground", componentId: pot.id, pin: "ground", boardPin: "GND" },
+      { id: "servo-knob-servo-ground", componentId: servo.id, pin: "ground", boardPin: "GND" }
+    ],
+    connections: [
+      { id: "servo-knob-wiper", componentId: pot.id, pin: "signal", boardPin: "A0" },
+      { id: "servo-knob-signal", componentId: servo.id, pin: "signal", boardPin: "9" },
+      { id: "servo-knob-pot-power", componentId: pot.id, pin: "power", boardPin: "5V" },
+      { id: "servo-knob-servo-power", componentId: servo.id, pin: "power", boardPin: "5V" },
+      { id: "servo-knob-pot-ground", componentId: pot.id, pin: "ground", boardPin: "GND" },
+      { id: "servo-knob-servo-ground", componentId: servo.id, pin: "ground", boardPin: "GND" }
+    ],
+    nets: [
+      {
+        id: "servo-knob-wiper-net",
+        label: "Potentiometer wiper A0",
+        endpoints: [
+          { id: "servo-knob-a0", kind: "board-pin", boardId: "arduino-uno", pin: "A0" },
+          { id: "servo-knob-pot-signal", kind: "component-pin", componentId: pot.id, pin: "signal" }
+        ],
+        wires: [{ id: "servo-knob-wiper-wire", fromEndpointId: "servo-knob-a0", toEndpointId: "servo-knob-pot-signal", color: "#2563eb", controlPoints: [] }]
+      },
+      {
+        id: "servo-knob-signal-net",
+        label: "Servo signal D9",
+        endpoints: [
+          { id: "servo-knob-d9", kind: "board-pin", boardId: "arduino-uno", pin: "9" },
+          { id: "servo-knob-servo-signal", kind: "component-pin", componentId: servo.id, pin: "signal" }
+        ],
+        wires: [{ id: "servo-knob-signal-wire", fromEndpointId: "servo-knob-d9", toEndpointId: "servo-knob-servo-signal", color: "#f59e0b", controlPoints: [] }]
+      },
+      {
+        id: "servo-knob-power-net",
+        label: "Shared 5V",
+        endpoints: [
+          { id: "servo-knob-5v", kind: "board-pin", boardId: "arduino-uno", pin: "5V" },
+          { id: "servo-knob-pot-power", kind: "component-pin", componentId: pot.id, pin: "power" },
+          { id: "servo-knob-servo-power", kind: "component-pin", componentId: servo.id, pin: "power" }
+        ],
+        wires: [
+          { id: "servo-knob-pot-power-wire", fromEndpointId: "servo-knob-5v", toEndpointId: "servo-knob-pot-power", color: "#dc2626", controlPoints: [] },
+          { id: "servo-knob-servo-power-wire", fromEndpointId: "servo-knob-5v", toEndpointId: "servo-knob-servo-power", color: "#dc2626", controlPoints: [] }
+        ]
+      },
+      {
+        id: "servo-knob-ground-net",
+        label: "Shared ground",
+        endpoints: [
+          { id: "servo-knob-gnd", kind: "board-pin", boardId: "arduino-uno", pin: "GND" },
+          { id: "servo-knob-pot-ground", kind: "component-pin", componentId: pot.id, pin: "ground" },
+          { id: "servo-knob-servo-ground", kind: "component-pin", componentId: servo.id, pin: "ground" }
+        ],
+        wires: [
+          { id: "servo-knob-pot-ground-wire", fromEndpointId: "servo-knob-gnd", toEndpointId: "servo-knob-pot-ground", color: "#111827", controlPoints: [] },
+          { id: "servo-knob-servo-ground-wire", fromEndpointId: "servo-knob-gnd", toEndpointId: "servo-knob-servo-ground", color: "#111827", controlPoints: [] }
+        ]
+      }
+    ]
   }),
-  ultrasonicDistance: project({
+  ultrasonicDistance: goldenProject({
+    schemaVersion: "2.0.0",
+    boardId: "arduino-uno",
     name: "Distance Meter",
     components: [ultrasonic],
-    program: [{ kind: "ultrasonic-serial", componentId: ultrasonic.id, label: "distance_cm" }, { kind: "delay", ms: 250 }]
+    program: [{ kind: "ultrasonic-serial", componentId: ultrasonic.id, label: "distance_cm" }, { kind: "delay", ms: 250 }],
+    pinAssignments: [
+      { id: "ultrasonic-trigger", componentId: ultrasonic.id, pin: "trigger", boardPin: "6" },
+      { id: "ultrasonic-echo", componentId: ultrasonic.id, pin: "echo", boardPin: "7" },
+      { id: "ultrasonic-power", componentId: ultrasonic.id, pin: "power", boardPin: "5V" },
+      { id: "ultrasonic-ground", componentId: ultrasonic.id, pin: "ground", boardPin: "GND" }
+    ],
+    connections: [
+      { id: "ultrasonic-trigger", componentId: ultrasonic.id, pin: "trigger", boardPin: "6" },
+      { id: "ultrasonic-echo", componentId: ultrasonic.id, pin: "echo", boardPin: "7" },
+      { id: "ultrasonic-power", componentId: ultrasonic.id, pin: "power", boardPin: "5V" },
+      { id: "ultrasonic-ground", componentId: ultrasonic.id, pin: "ground", boardPin: "GND" }
+    ],
+    nets: [
+      {
+        id: "ultrasonic-trigger-net",
+        label: "HC-SR04 Trig D6",
+        endpoints: [
+          { id: "ultrasonic-d6", kind: "board-pin", boardId: "arduino-uno", pin: "6" },
+          { id: "ultrasonic-trigger-pin", kind: "component-pin", componentId: ultrasonic.id, pin: "trigger" }
+        ],
+        wires: [{ id: "ultrasonic-trigger-wire", fromEndpointId: "ultrasonic-d6", toEndpointId: "ultrasonic-trigger-pin", color: "#16a34a", controlPoints: [] }]
+      },
+      {
+        id: "ultrasonic-echo-net",
+        label: "HC-SR04 Echo D7",
+        endpoints: [
+          { id: "ultrasonic-d7", kind: "board-pin", boardId: "arduino-uno", pin: "7" },
+          { id: "ultrasonic-echo-pin", kind: "component-pin", componentId: ultrasonic.id, pin: "echo" }
+        ],
+        wires: [{ id: "ultrasonic-echo-wire", fromEndpointId: "ultrasonic-d7", toEndpointId: "ultrasonic-echo-pin", color: "#16a34a", controlPoints: [] }]
+      },
+      {
+        id: "ultrasonic-power-net",
+        label: "HC-SR04 5V",
+        endpoints: [
+          { id: "ultrasonic-5v", kind: "board-pin", boardId: "arduino-uno", pin: "5V" },
+          { id: "ultrasonic-vcc", kind: "component-pin", componentId: ultrasonic.id, pin: "power" }
+        ],
+        wires: [{ id: "ultrasonic-power-wire", fromEndpointId: "ultrasonic-5v", toEndpointId: "ultrasonic-vcc", color: "#dc2626", controlPoints: [] }]
+      },
+      {
+        id: "ultrasonic-ground-net",
+        label: "HC-SR04 ground",
+        endpoints: [
+          { id: "ultrasonic-gnd", kind: "board-pin", boardId: "arduino-uno", pin: "GND" },
+          { id: "ultrasonic-ground-pin", kind: "component-pin", componentId: ultrasonic.id, pin: "ground" }
+        ],
+        wires: [{ id: "ultrasonic-ground-wire", fromEndpointId: "ultrasonic-gnd", toEndpointId: "ultrasonic-ground-pin", color: "#111827", controlPoints: [] }]
+      }
+    ]
   }),
   dhtDisplay: project({
     name: "Weather LCD",
@@ -463,6 +877,79 @@ export const starterProjects = {
       { kind: "dht-serial", componentId: dht.id },
       { kind: "lcd-print", componentId: lcd.id, text: "Temp + humidity", clear: true },
       { kind: "delay", ms: 1500 }
+    ],
+    pinAssignments: [
+      { id: "weather-dht-signal", componentId: dht.id, pin: "signal", boardPin: "4" },
+      { id: "weather-i2c-sda", componentId: lcd.id, pin: "sda", boardPin: "A4" },
+      { id: "weather-i2c-scl", componentId: lcd.id, pin: "scl", boardPin: "A5" },
+      { id: "weather-dht-power", componentId: dht.id, pin: "power", boardPin: "5V" },
+      { id: "weather-lcd-power", componentId: lcd.id, pin: "power", boardPin: "5V" },
+      { id: "weather-dht-ground", componentId: dht.id, pin: "ground", boardPin: "GND" },
+      { id: "weather-lcd-ground", componentId: lcd.id, pin: "ground", boardPin: "GND" }
+    ],
+    connections: [
+      { id: "weather-dht-signal", componentId: dht.id, pin: "signal", boardPin: "4" },
+      { id: "weather-i2c-sda", componentId: lcd.id, pin: "sda", boardPin: "A4" },
+      { id: "weather-i2c-scl", componentId: lcd.id, pin: "scl", boardPin: "A5" },
+      { id: "weather-dht-power", componentId: dht.id, pin: "power", boardPin: "5V" },
+      { id: "weather-lcd-power", componentId: lcd.id, pin: "power", boardPin: "5V" },
+      { id: "weather-dht-ground", componentId: dht.id, pin: "ground", boardPin: "GND" },
+      { id: "weather-lcd-ground", componentId: lcd.id, pin: "ground", boardPin: "GND" }
+    ],
+    nets: [
+      {
+        id: "weather-dht-signal-net",
+        label: "DHT22 data D4",
+        endpoints: [
+          { id: "weather-d4", kind: "board-pin", boardId: "arduino-uno", pin: "4" },
+          { id: "weather-dht-data", kind: "component-pin", componentId: dht.id, pin: "signal" }
+        ],
+        wires: [{ id: "weather-dht-signal-wire", fromEndpointId: "weather-d4", toEndpointId: "weather-dht-data", color: "#16a34a", controlPoints: [] }]
+      },
+      {
+        id: "weather-i2c-sda-net",
+        label: "I2C SDA A4",
+        endpoints: [
+          { id: "weather-a4", kind: "board-pin", boardId: "arduino-uno", pin: "A4" },
+          { id: "weather-lcd-sda", kind: "component-pin", componentId: lcd.id, pin: "sda" }
+        ],
+        wires: [{ id: "weather-i2c-sda-wire", fromEndpointId: "weather-a4", toEndpointId: "weather-lcd-sda", color: "#2563eb", controlPoints: [] }]
+      },
+      {
+        id: "weather-i2c-scl-net",
+        label: "I2C SCL A5",
+        endpoints: [
+          { id: "weather-a5", kind: "board-pin", boardId: "arduino-uno", pin: "A5" },
+          { id: "weather-lcd-scl", kind: "component-pin", componentId: lcd.id, pin: "scl" }
+        ],
+        wires: [{ id: "weather-i2c-scl-wire", fromEndpointId: "weather-a5", toEndpointId: "weather-lcd-scl", color: "#7c3aed", controlPoints: [] }]
+      },
+      {
+        id: "weather-power-net",
+        label: "Weather 5V",
+        endpoints: [
+          { id: "weather-5v", kind: "board-pin", boardId: "arduino-uno", pin: "5V" },
+          { id: "weather-dht-vcc", kind: "component-pin", componentId: dht.id, pin: "power" },
+          { id: "weather-lcd-vcc", kind: "component-pin", componentId: lcd.id, pin: "power" }
+        ],
+        wires: [
+          { id: "weather-dht-power-wire", fromEndpointId: "weather-5v", toEndpointId: "weather-dht-vcc", color: "#dc2626", controlPoints: [] },
+          { id: "weather-lcd-power-wire", fromEndpointId: "weather-5v", toEndpointId: "weather-lcd-vcc", color: "#dc2626", controlPoints: [] }
+        ]
+      },
+      {
+        id: "weather-ground-net",
+        label: "Weather ground",
+        endpoints: [
+          { id: "weather-gnd", kind: "board-pin", boardId: "arduino-uno", pin: "GND" },
+          { id: "weather-dht-gnd", kind: "component-pin", componentId: dht.id, pin: "ground" },
+          { id: "weather-lcd-gnd", kind: "component-pin", componentId: lcd.id, pin: "ground" }
+        ],
+        wires: [
+          { id: "weather-dht-ground-wire", fromEndpointId: "weather-gnd", toEndpointId: "weather-dht-gnd", color: "#111827", controlPoints: [] },
+          { id: "weather-lcd-ground-wire", fromEndpointId: "weather-gnd", toEndpointId: "weather-lcd-gnd", color: "#111827", controlPoints: [] }
+        ]
+      }
     ]
   }),
   neopixelAnimation: project({
@@ -473,9 +960,58 @@ export const starterProjects = {
       { kind: "delay", ms: 500 },
       { kind: "neopixel-fill", componentId: strip.id, red: 255, green: 80, blue: 64 },
       { kind: "delay", ms: 500 }
+    ],
+    pinAssignments: [
+      { id: "neopixel-data", componentId: strip.id, pin: "signal", boardPin: "5" },
+      { id: "neopixel-power", componentId: strip.id, pin: "power", boardPin: "5V" },
+      { id: "neopixel-ground", componentId: strip.id, pin: "ground", boardPin: "GND" }
+    ],
+    connections: [
+      { id: "neopixel-data", componentId: strip.id, pin: "signal", boardPin: "5" },
+      { id: "neopixel-power", componentId: strip.id, pin: "power", boardPin: "5V" },
+      { id: "neopixel-ground", componentId: strip.id, pin: "ground", boardPin: "GND" }
+    ],
+    nets: [
+      {
+        id: "neopixel-data-net",
+        label: "NeoPixel data D5",
+        endpoints: [
+          { id: "neopixel-d5", kind: "board-pin", boardId: "arduino-uno", pin: "5" },
+          { id: "neopixel-din", kind: "component-pin", componentId: strip.id, pin: "signal" }
+        ],
+        wires: [{ id: "neopixel-data-wire", fromEndpointId: "neopixel-d5", toEndpointId: "neopixel-din", color: "#16a34a", controlPoints: [] }]
+      },
+      {
+        id: "neopixel-power-net",
+        label: "NeoPixel 5V",
+        endpoints: [
+          { id: "neopixel-5v", kind: "board-pin", boardId: "arduino-uno", pin: "5V" },
+          { id: "neopixel-vcc", kind: "component-pin", componentId: strip.id, pin: "power" }
+        ],
+        wires: [{ id: "neopixel-power-wire", fromEndpointId: "neopixel-5v", toEndpointId: "neopixel-vcc", color: "#dc2626", controlPoints: [] }]
+      },
+      {
+        id: "neopixel-ground-net",
+        label: "NeoPixel ground",
+        endpoints: [
+          { id: "neopixel-gnd", kind: "board-pin", boardId: "arduino-uno", pin: "GND" },
+          { id: "neopixel-vss", kind: "component-pin", componentId: strip.id, pin: "ground" }
+        ],
+        wires: [{ id: "neopixel-ground-wire", fromEndpointId: "neopixel-gnd", toEndpointId: "neopixel-vss", color: "#111827", controlPoints: [] }]
+      }
     ]
   })
 } satisfies Record<string, ProjectDocument>;
+
+export const goldenProjects = [
+  { id: "blink", title: "Built-in Blink", project: starterProjects.blink },
+  { id: "external-led", title: "External LED + resistor", project: starterProjects.externalLed },
+  { id: "button-led", title: "Pushbutton controls LED", project: starterProjects.buttonLed },
+  { id: "potentiometer-servo", title: "Potentiometer controls servo", project: starterProjects.servoKnob },
+  { id: "hc-sr04-serial", title: "HC-SR04 serial distance", project: starterProjects.ultrasonicDistance },
+  { id: "weather-lcd", title: "DHT22 weather LCD", project: starterProjects.dhtDisplay },
+  { id: "neopixel-glow", title: "NeoPixel glow", project: starterProjects.neopixelAnimation }
+] as const;
 
 export const lessons: LessonDefinition[] = [
   {
@@ -491,7 +1027,7 @@ export const lessons: LessonDefinition[] = [
         title: "Pick the board",
         detail: "Use the built-in LED project so no breadboard wiring is needed yet.",
         action: "build",
-        checklist: ["Arduino Uno is selected", "Built-in LED block is visible"]
+        checklist: ["The project board is selected", "Built-in LED block is visible"]
       },
       {
         title: "Read the blocks",
@@ -511,17 +1047,49 @@ export const lessons: LessonDefinition[] = [
     starterProject: starterProjects.blink
   },
   {
+    id: "lesson-external-led",
+    title: "External LED",
+    level: "icon",
+    goal: "Build a safe external LED circuit with a current-limiting resistor.",
+    minutes: 20,
+    concepts: ["polarity", "current limiting", "series circuit", "digital output"],
+    materials: ["Arduino board", "LED", "220 ohm resistor", "breadboard", "jumper wires"],
+    steps: [
+      {
+        title: "Place the parts",
+        detail: "Put the resistor in series between D8 and the LED anode, then connect the LED cathode to ground.",
+        action: "wire",
+        checklist: ["D8 reaches one resistor lead", "The other resistor lead reaches the LED anode", "The LED cathode reaches GND"]
+      },
+      {
+        title: "Check polarity and resistance",
+        detail: "The long LED leg is the anode. A 220 to 1000 ohm resistor protects a typical indicator LED in this teaching circuit.",
+        action: "wire",
+        checklist: ["LED direction matches the guide", "Resistance is between 220 and 1000 ohms", "No direct 5V-to-GND wire exists"]
+      },
+      {
+        title: "Run Blink",
+        detail: "Start the simulator and confirm the external LED turns on and off once per second.",
+        action: "test",
+        checklist: ["Safety checks are clear", "The LED blinks", "Reset returns the LED to its starting state"]
+      }
+    ],
+    success: ["The LED blinks through a series resistor.", "The student can identify the anode, cathode, and current-limiting resistor."],
+    teacherNotes: ["This model teaches topology and safe ranges; it does not claim SPICE-grade current calculation."],
+    starterProject: starterProjects.externalLed
+  },
+  {
     id: "lesson-button-led",
     title: "Button Switch",
     level: "word",
     goal: "Use a button input to control an LED output.",
     minutes: 25,
-    concepts: ["digital input", "pull-down wiring", "conditional behavior"],
+    concepts: ["digital input", "internal pull-up", "active-low button", "conditional behavior"],
     materials: ["Arduino board", "LED", "pushbutton", "resistor", "breadboard", "jumper wires"],
     steps: [
       {
         title: "Build the circuit",
-        detail: "Wire the button to the input pin and the LED to the output pin shown in the project.",
+        detail: "Wire the button between its input pin and ground. Wire the LED from its output pin through the resistor to ground.",
         action: "wire",
         checklist: ["Button signal pin matches the project", "LED signal pin matches the project", "Ground rail is connected"]
       },
@@ -539,7 +1107,7 @@ export const lessons: LessonDefinition[] = [
       }
     ],
     success: ["The LED responds to the physical button.", "Students can explain input versus output."],
-    teacherNotes: ["If the LED is always on, check button orientation and ground wiring first."],
+    teacherNotes: ["INPUT_PULLUP makes a released button read HIGH and a pressed button read LOW. If the LED is always on, check button orientation and ground wiring first."],
     starterProject: starterProjects.buttonLed
   },
   {
@@ -637,6 +1205,38 @@ export const lessons: LessonDefinition[] = [
     success: ["The sketch compiles with required libraries.", "The LCD and serial monitor both show useful output."],
     teacherNotes: ["I2C LCD backpacks may use a different address; if the screen is blank, scan or adjust the address later."],
     starterProject: starterProjects.dhtDisplay
+  },
+  {
+    id: "lesson-neopixel",
+    title: "NeoPixel Colors",
+    level: "text",
+    goal: "Send exact color data to an addressable LED strip.",
+    minutes: 35,
+    concepts: ["RGB color", "addressable LEDs", "timed data", "external power limits"],
+    materials: ["Arduino Uno", "8-pixel NeoPixel strip", "jumper wires", "USB cable"],
+    steps: [
+      {
+        title: "Wire data and power",
+        detail: "Connect DIN to D5, 5V to 5V, and ground to the shared ground. Follow the strip arrow from DIN toward the pixels.",
+        action: "wire",
+        checklist: ["D5 reaches DIN", "5V and GND are connected", "The strip direction starts at DIN"]
+      },
+      {
+        title: "Choose two colors",
+        detail: "Use NeoPixel color blocks to fill the strip, wait, then fill it with a second color.",
+        action: "code",
+        checklist: ["Both color blocks target the same strip", "A wait separates the colors", "Generated C++ includes Adafruit_NeoPixel.h"]
+      },
+      {
+        title: "Test the timed pixels",
+        detail: "Run compiled simulation first, then upload and confirm every pixel alternates between the two chosen colors.",
+        action: "test",
+        checklist: ["Compiled simulation shows both colors", "Upload finishes", "All eight physical pixels change together"]
+      }
+    ],
+    success: ["All eight pixels alternate between the chosen colors.", "Students can explain why DIN direction and shared ground matter."],
+    teacherNotes: ["The starter's eight dim pixels fit the teaching setup. Larger or brighter strips need a separately rated supply and should not be powered blindly from the Uno 5V pin."],
+    starterProject: starterProjects.neopixelAnimation
   }
 ];
 
@@ -671,9 +1271,38 @@ const componentCategories: Array<ComponentDefinition["category"]> = [
   "communication",
   "power"
 ];
+const boardPinDirections: BoardPinDirection[] = [
+  "input",
+  "input-pullup",
+  "output",
+  "bidirectional",
+  "bus",
+  "power",
+  "ground",
+  "configuration"
+];
+const capabilityStates = ["supported", "partial", "unsupported", "planned"] as const;
+const visualRenderers: ComponentVisualDescriptor["renderer"][] = ["builtin", "web-component", "svg", "custom"];
+const bundledVisualRendererIds: Record<ComponentVisualDescriptor["renderer"], ReadonlySet<string>> = {
+  builtin: new Set(["circuit-studio-generic"]),
+  "web-component": new Set([
+    "wokwi-led",
+    "wokwi-resistor",
+    "wokwi-pushbutton",
+    "wokwi-potentiometer",
+    "wokwi-servo",
+    "wokwi-hc-sr04",
+    "wokwi-dht22",
+    "wokwi-lcd1602"
+  ]),
+  svg: new Set(),
+  custom: new Set(["wokwi-neopixel-strip-composite"])
+};
+const simulationKinds: ComponentSimulationDescriptor["kind"][] = ["digital", "analog", "protocol", "hybrid", "custom"];
 const blockCategories: Array<BlockDefinition["category"]> = ["logic", "input", "output", "display", "timing", "serial", "motion", "communication"];
 const blockKinds = new Set(blocks.map((block) => block.kind));
 const lessonStepActions: Array<NonNullable<LessonStep["action"]>> = ["build", "wire", "code", "test", "upload", "reflect"];
+const projectSchemaVersions: ProjectDocument["schemaVersion"][] = ["1.0.0", "1.1.0", "2.0.0"];
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
@@ -689,10 +1318,98 @@ function pinMap(value: unknown): PinMap | undefined {
   return Object.values(candidate).every((item) => ["string", "number", "boolean"].includes(typeof item)) ? (candidate as PinMap) : undefined;
 }
 
+function partProperties(value: unknown): PartProperties | undefined {
+  const candidate = record(value);
+  if (!candidate) return undefined;
+  return Object.values(candidate).every(
+    (item) => item === null || ["string", "number", "boolean"].includes(typeof item)
+  )
+    ? (candidate as PartProperties)
+    : undefined;
+}
+
 function stringRecord(value: unknown): Record<string, string> | undefined {
   const candidate = record(value);
   if (!candidate) return undefined;
   return Object.values(candidate).every((item) => typeof item === "string") ? (candidate as Record<string, string>) : undefined;
+}
+
+function boardPinDirectionRecord(value: unknown): Record<string, BoardPinDirection> | undefined {
+  const candidate = stringRecord(value);
+  if (!candidate) return undefined;
+  return Object.values(candidate).every((item) => boardPinDirections.includes(item as BoardPinDirection))
+    ? (candidate as Record<string, BoardPinDirection>)
+    : undefined;
+}
+
+function capabilitySupport(value: unknown): ComponentCapabilities["visual"] | undefined {
+  const candidate = record(value);
+  if (!candidate || typeof candidate.state !== "string" || !capabilityStates.includes(candidate.state as (typeof capabilityStates)[number])) {
+    return undefined;
+  }
+  const features = candidate.features === undefined ? undefined : stringArray(candidate.features);
+  if (candidate.reason !== undefined && typeof candidate.reason !== "string") return undefined;
+  if (candidate.features !== undefined && !features) return undefined;
+  return {
+    state: candidate.state as ComponentCapabilities["visual"]["state"],
+    ...(typeof candidate.reason === "string" ? { reason: candidate.reason } : {}),
+    ...(features ? { features } : {})
+  };
+}
+
+function componentCapabilities(value: unknown): ComponentCapabilities | undefined {
+  const candidate = record(value);
+  if (!candidate) return undefined;
+  const visual = capabilitySupport(candidate.visual);
+  const simulation = capabilitySupport(candidate.simulation);
+  return visual && simulation ? { visual, simulation } : undefined;
+}
+
+function visualDescriptor(value: unknown): ComponentVisualDescriptor | undefined {
+  const candidate = record(value);
+  const renderer = candidate?.renderer;
+  const rendererId = typeof candidate?.rendererId === "string" ? candidate.rendererId.trim() : "";
+  if (
+    !candidate ||
+    typeof renderer !== "string" ||
+    !visualRenderers.includes(renderer as ComponentVisualDescriptor["renderer"]) ||
+    !rendererId ||
+    !bundledVisualRendererIds[renderer as ComponentVisualDescriptor["renderer"]].has(rendererId)
+  ) {
+    return undefined;
+  }
+  const properties = candidate.properties === undefined ? undefined : partProperties(candidate.properties);
+  if (candidate.version !== undefined && typeof candidate.version !== "string") return undefined;
+  if (rendererId.startsWith("wokwi-") && candidate.version !== undefined && candidate.version !== WOKWI_ELEMENTS_VERSION) return undefined;
+  if (candidate.properties !== undefined && !properties) return undefined;
+  return {
+    renderer: renderer as ComponentVisualDescriptor["renderer"],
+    rendererId,
+    ...(typeof candidate.version === "string" ? { version: candidate.version } : {}),
+    ...(properties ? { properties } : {})
+  };
+}
+
+function simulationDescriptor(value: unknown): ComponentSimulationDescriptor | undefined {
+  const candidate = record(value);
+  if (
+    !candidate ||
+    typeof candidate.kind !== "string" ||
+    !simulationKinds.includes(candidate.kind as ComponentSimulationDescriptor["kind"]) ||
+    typeof candidate.modelId !== "string" ||
+    !candidate.modelId.trim()
+  ) {
+    return undefined;
+  }
+  const parameters = candidate.parameters === undefined ? undefined : partProperties(candidate.parameters);
+  if (candidate.version !== undefined && typeof candidate.version !== "string") return undefined;
+  if (candidate.parameters !== undefined && !parameters) return undefined;
+  return {
+    kind: candidate.kind as ComponentSimulationDescriptor["kind"],
+    modelId: candidate.modelId,
+    ...(typeof candidate.version === "string" ? { version: candidate.version } : {}),
+    ...(parameters ? { parameters } : {})
+  };
 }
 
 function runtimeTemplate(value: unknown): ComponentDefinition["runtime"] | undefined {
@@ -803,11 +1520,25 @@ function parseComponent(value: unknown, errors: string[], path: string): Compone
   }
   const defaultPins = pinMap(item.defaultPins);
   const pinLabels = stringRecord(item.pinLabels);
+  const directions = boardPinDirectionRecord(item.boardPinDirections);
   const wiringHints = wiring(item.wiring);
   const runtime = runtimeTemplate(item.runtime);
   const simulatorHints = stringArray(item.simulatorHints);
-  if (!defaultPins || !pinLabels || !wiringHints || (item.runtime !== undefined && !runtime) || (item.simulatorHints !== undefined && !simulatorHints)) {
-    errors.push(`${path} has invalid pins, wiring, runtime, or simulator hints.`);
+  const capabilities = componentCapabilities(item.capabilities);
+  const visual = visualDescriptor(item.visual);
+  const simulation = simulationDescriptor(item.simulation);
+  if (
+    !defaultPins ||
+    !pinLabels ||
+    !wiringHints ||
+    (item.boardPinDirections !== undefined && !directions) ||
+    (item.runtime !== undefined && !runtime) ||
+    (item.simulatorHints !== undefined && !simulatorHints) ||
+    (item.capabilities !== undefined && !capabilities) ||
+    (item.visual !== undefined && !visual) ||
+    (item.simulation !== undefined && !simulation)
+  ) {
+    errors.push(`${path} has invalid pins, wiring, runtime, capabilities, or visual/simulation descriptors.`);
     return undefined;
   }
   return {
@@ -817,9 +1548,16 @@ function parseComponent(value: unknown, errors: string[], path: string): Compone
     description: item.description,
     defaultPins,
     pinLabels,
+    ...(directions ? { boardPinDirections: directions } : {}),
     wiring: wiringHints,
     ...(runtime ? { runtime } : {}),
-    ...(simulatorHints ? { simulatorHints } : {})
+    ...(simulatorHints ? { simulatorHints } : {}),
+    capabilities: capabilities ?? {
+      visual: { state: "unsupported", reason: "This extension did not declare a visual capability." },
+      simulation: { state: "unsupported", reason: "This extension did not declare a simulation capability." }
+    },
+    ...(visual ? { visual } : {}),
+    ...(simulation ? { simulation } : {})
   };
 }
 
@@ -897,7 +1635,8 @@ function parseLesson(value: unknown, errors: string[], path: string): LessonDefi
     (item.success !== undefined && !success) ||
     (item.teacherNotes !== undefined && !teacherNotes) ||
     !starterProject ||
-    starterProject.schemaVersion !== "1.0.0" ||
+    !projectSchemaVersions.includes(starterProject.schemaVersion as ProjectDocument["schemaVersion"]) ||
+    (starterProject.schemaVersion === "2.0.0" && !Array.isArray(starterProject.nets)) ||
     typeof starterProject.name !== "string" ||
     typeof starterProject.boardId !== "string" ||
     !Array.isArray(starterProject.components) ||

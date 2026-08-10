@@ -10,10 +10,12 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@abl/avr-simulator": "0.1.0",
     "@abl/block-schema": "0.1.0",
     "@abl/catalog": "0.1.0",
     "@abl/codegen": "0.1.0",
     "@monaco-editor/react": "^4.7.0",
+    "@wokwi/elements": "1.9.2",
     "blockly": "^12.3.1",
     "lucide-react": "^0.544.0",
     "monaco-editor": "^0.53.0",

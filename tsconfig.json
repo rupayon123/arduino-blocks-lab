@@ -4,6 +4,7 @@
     { "path": "./packages/block-schema" },
     { "path": "./packages/catalog" },
     { "path": "./packages/codegen" },
+    { "path": "./packages/avr-simulator" },
     { "path": "./apps/agent" },
     { "path": "./apps/web" }
   ]

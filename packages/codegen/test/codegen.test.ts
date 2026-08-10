@@ -28,9 +28,16 @@ describe("generateSketch", () => {
   });
 
   it("collects libraries from component runtime metadata", () => {
-    expect(collectLibraries(starterProjects.dhtDisplay, catalog).map((library) => library.name)).toEqual([
-      "DHT sensor library",
-      "LiquidCrystal I2C"
+    expect(collectLibraries(starterProjects.dhtDisplay, catalog)).toEqual([
+      { name: "DHT sensor library", installName: "DHT sensor library", version: "1.4.7" },
+      { name: "Adafruit Unified Sensor", installName: "Adafruit Unified Sensor", version: "1.1.15" },
+      { name: "LiquidCrystal I2C", installName: "LiquidCrystal I2C", version: "1.1.2" }
+    ]);
+    expect(collectLibraries(starterProjects.servoKnob, catalog)).toEqual([
+      { name: "Servo", installName: "Servo", version: "1.3.0" }
+    ]);
+    expect(collectLibraries(starterProjects.neopixelAnimation, catalog)).toEqual([
+      { name: "Adafruit NeoPixel", installName: "Adafruit NeoPixel", version: "1.15.5" }
     ]);
   });
 
@@ -129,6 +136,44 @@ describe("generateSketch", () => {
     for (const testCase of cases) {
       const project = projectFor(testCase.components, testCase.step);
       expect(generateSketch(project, catalog).code).toContain(testCase.expected);
+    }
+  });
+
+  it("initializes Serial for output nested at any control-flow depth", () => {
+    const nestedPrograms: ProgramStep[][] = [
+      [{ kind: "repeat", count: 2, body: [{ kind: "serial-print", value: "repeat" }] }],
+      [{ kind: "if-pin", pin: 2, expectedValue: "HIGH", then: [{ kind: "read-digital-serial", pin: 2 }] }],
+      [{
+        kind: "if-pin-else",
+        pin: 3,
+        expectedValue: "LOW",
+        then: [{ kind: "delay", ms: 1 }],
+        else: [{ kind: "read-analog-serial", pin: "A0" }]
+      }],
+      [{
+        kind: "while-pin",
+        pin: 4,
+        expectedValue: "HIGH",
+        body: [{
+          kind: "repeat",
+          count: 1,
+          body: [{ kind: "serial-print", value: "deep" }]
+        }]
+      }]
+    ];
+
+    for (const [index, program] of nestedPrograms.entries()) {
+      const project: ProjectDocument = {
+        schemaVersion: "1.0.0",
+        name: `Nested serial ${index}`,
+        boardId: "arduino-uno",
+        components: [],
+        program
+      };
+      const code = generateSketch(project, catalog).code;
+
+      expect(code).toContain("Serial.begin(9600);");
+      expect(code.match(/Serial\.begin\(9600\);/gu)).toHaveLength(1);
     }
   });
 

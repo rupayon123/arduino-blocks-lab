@@ -2,8 +2,25 @@ import { describe, expect, it } from "vitest";
 import type { ProjectDocument } from "@abl/block-schema";
 import { catalog, starterProjects } from "@abl/catalog";
 import { createBuildGuide } from "./buildGuide";
+import { isDesktopAppUrl } from "./desktopArduinoSetup";
 
 describe("createBuildGuide", () => {
+  it("keeps packaged desktop upload steps in-app while retaining hosted-web agent steps", () => {
+    const desktopExperience = isDesktopAppUrl("abl://app/#workspace") ? "desktop" : "web";
+    const desktopGuide = createBuildGuide(starterProjects.blink, catalog, {
+      includeSketch: false,
+      experience: desktopExperience
+    });
+    const webGuide = createBuildGuide(starterProjects.blink, catalog, {
+      includeSketch: false,
+      experience: "web"
+    });
+
+    expect(desktopGuide).not.toMatch(/npm|node\.?js|terminal|arduino_cli_path|install arduino cli|(?:start|run) (?:the )?(?:local |desktop )?agent/i);
+    expect(desktopGuide).toContain("Arduino Blocks Lab starts its secure hardware helper automatically.");
+    expect(webGuide).toContain("- Run the local Arduino Blocks Lab agent.");
+  });
+
   it("exports board, parts, wiring, program flow, and sketch for a starter project", () => {
     const guide = createBuildGuide(starterProjects.servoKnob, catalog);
 

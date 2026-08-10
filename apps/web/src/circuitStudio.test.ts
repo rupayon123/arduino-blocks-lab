@@ -52,9 +52,9 @@ describe("circuit studio model", () => {
     expect(model.benchTests.some((test) => test.title === "Change room weather")).toBe(true);
     expect(model.benchTests.some((test) => test.title === "Read the display")).toBe(true);
     expect(model.breadboardPlan).toMatchObject({
-      powerWires: 2,
-      groundWires: 2,
-      signalWires: 1,
+      powerWires: 4,
+      groundWires: 4,
+      signalWires: 3,
       busWires: 2
     });
     expect(model.breadboardPlan.items.some((item) => item.id === "bus-route" && item.detail.includes("SDA A4, SCL A5"))).toBe(true);
@@ -107,7 +107,7 @@ describe("circuit studio model", () => {
     expect(simulateBenchReadings(test!, { ...defaultBenchControlValues(test!), pressed: true })).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ label: "Start Button", value: "LOW pressed" }),
-        expect.objectContaining({ label: "Built-in LED", value: "ON" })
+        expect.objectContaining({ label: "Button LED", value: "ON" })
       ])
     );
   });
@@ -174,12 +174,31 @@ describe("circuit studio model", () => {
     expect(model.simulatorPlan.items.some((item) => item.title === "Wokwi package is ready")).toBe(true);
   });
 
-  it("calls out partial simulator support for unsupported parts", () => {
+  it("recognizes the fully exportable DHT22 and I2C LCD starter", () => {
     const model = studioFor(starterProjects.dhtDisplay);
 
+    expect(model.simulatorPlan.tone).toBe("ready");
+    expect(model.simulatorPlan.unsupportedParts).toEqual([]);
+    expect(model.simulatorPlan.items.some((item) => item.title === "Wokwi package is ready")).toBe(true);
+  });
+
+  it("does not claim Wokwi readiness for an unsupported board", () => {
+    const project = { ...starterProjects.blink, boardId: "custom-board" };
+    const board = boards[0];
+    const wiringCanvas = createWiringCanvasModel(project, board, catalog.components);
+    const model = createCircuitStudioModel({
+      project,
+      board,
+      definitions: catalog.components,
+      wiringCanvas,
+      wiringDiagnostics: collectWiringDiagnostics(project, board, catalog.components)
+    });
+
     expect(model.simulatorPlan.tone).toBe("partial");
-    expect(model.simulatorPlan.unsupportedParts).toEqual(["LCD 1602 I2C"]);
-    expect(model.simulatorPlan.items.some((item) => item.detail.includes("add LCD 1602 I2C manually"))).toBe(true);
+    expect(model.simulatorPlan.items).toContainEqual(
+      expect.objectContaining({ id: "wokwi-board", title: "Choose a supported export board" })
+    );
+    expect(model.simulatorPlan.items.some((item) => item.title === "Wokwi package is ready")).toBe(false);
   });
 
   it("blocks simulator trust when wiring has errors", () => {

@@ -33,9 +33,16 @@ function firstActionable(steps: CoachStep[]) {
   return steps.find((step) => step.state === "blocked") ?? steps.find((step) => step.state === "warning") ?? steps.find((step) => step.state === "next");
 }
 
+function firstBeginnerAction(steps: CoachStep[]) {
+  return steps.find(
+    (step) => (step.id === "board" || step.id === "hardware" || step.id === "blocks") && step.state !== "done"
+  );
+}
+
 export function collectProjectCoach(input: ProjectCoachInput): ProjectCoach {
   const wiringErrors = input.wiringDiagnostics.filter((diagnostic) => diagnostic.severity === "error");
   const wiringWarnings = input.wiringDiagnostics.filter((diagnostic) => diagnostic.severity === "warning");
+  const hasProgram = input.project.program.length > 0;
 
   const steps: CoachStep[] = [
     {
@@ -87,17 +94,25 @@ export function collectProjectCoach(input: ProjectCoachInput): ProjectCoach {
     {
       id: "upload",
       label: "Program board",
-      detail: input.uploadReadiness.readyToUpload
+      detail: !hasProgram
+        ? "Add blocks before compiling or uploading."
+        : input.uploadReadiness.readyToUpload
         ? "Ready to upload to a connected board."
         : input.uploadReadiness.readyToCompile
           ? "Compile is ready; choose a USB port to upload."
           : input.uploadReadiness.detail,
-      state: input.uploadReadiness.readyToUpload ? "done" : input.uploadReadiness.readyToCompile ? "warning" : "next"
+      state: !hasProgram
+        ? "next"
+        : input.uploadReadiness.readyToUpload
+          ? "done"
+          : input.uploadReadiness.readyToCompile
+            ? "warning"
+            : "next"
     }
   ];
 
   const doneCount = steps.filter((step) => step.state === "done").length;
-  const nextStep = firstActionable(steps);
+  const nextStep = firstBeginnerAction(steps) ?? firstActionable(steps);
 
   return {
     title: nextStep ? "Project coach" : "Ready to build",

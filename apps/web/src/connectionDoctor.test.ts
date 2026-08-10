@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { collectConnectionDoctor, type ConnectionDoctorInput } from "./connectionDoctor";
+import { isDesktopAppUrl } from "./desktopArduinoSetup";
+
+const manualSetupInstruction = /npm|node\.?js|terminal|arduino_cli_path|install arduino cli|(?:start|run) (?:the )?(?:local |desktop )?agent/i;
 
 const readyChecklist: ConnectionDoctorInput["uploadReadiness"] = {
   title: "Ready to upload",
@@ -34,6 +37,53 @@ const baseInput: ConnectionDoctorInput = {
 };
 
 describe("collectConnectionDoctor", () => {
+  it("keeps packaged desktop recovery inside the app while preserving hosted-web setup guidance", () => {
+    const desktopExperience = isDesktopAppUrl("abl://app/?agentPort=48123") ? "desktop" : "web";
+    const desktopOffline = collectConnectionDoctor({
+      ...baseInput,
+      experience: desktopExperience,
+      agentOnline: false,
+      cliStatus: null,
+      uploadReadiness: { ...readyChecklist, readyToCompile: false, readyToUpload: false }
+    });
+    const desktopToolFailure = collectConnectionDoctor({
+      ...baseInput,
+      experience: desktopExperience,
+      cliStatus: { available: false, cli: "arduino-cli", error: "tool unavailable" }
+    });
+    const desktopCopy = [
+      desktopOffline.title,
+      desktopOffline.summary,
+      desktopOffline.fix,
+      desktopOffline.actionLabel,
+      desktopToolFailure.title,
+      desktopToolFailure.summary,
+      desktopToolFailure.fix,
+      desktopToolFailure.actionLabel
+    ].join("\n");
+
+    expect(desktopCopy).not.toMatch(manualSetupInstruction);
+    expect(desktopOffline.fix).toContain("Arduino Blocks Lab");
+    expect(desktopToolFailure.fix).toContain("Hardware Setup Status");
+
+    const webOffline = collectConnectionDoctor({
+      ...baseInput,
+      experience: "web",
+      agentOnline: false,
+      cliStatus: null,
+      uploadReadiness: { ...readyChecklist, readyToCompile: false, readyToUpload: false }
+    });
+    const webToolFailure = collectConnectionDoctor({
+      ...baseInput,
+      experience: "web",
+      cliStatus: { available: false, cli: "arduino-cli", error: "tool unavailable" }
+    });
+
+    expect(webOffline.summary).toBe("The browser app is fine, but real USB upload needs the local agent running on this computer.");
+    expect(webOffline.fix).toBe("Open the setup guide, start the agent, then come back and check again.");
+    expect(webToolFailure.fix).toBe("Install Arduino CLI or set ARDUINO_CLI_PATH, then restart the agent.");
+  });
+
   it("opens setup guidance when the local agent is offline", () => {
     const result = collectConnectionDoctor({
       ...baseInput,

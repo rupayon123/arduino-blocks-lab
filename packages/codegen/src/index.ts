@@ -297,6 +297,31 @@ function indent(lines: string[], spaces = 2): string[] {
   return lines.map((line) => (line.length > 0 ? `${prefix}${line}` : line));
 }
 
+const SERIAL_STEP_KINDS = new Set<ProgramStep["kind"]>([
+  "serial-print",
+  "read-analog-serial",
+  "read-digital-serial",
+  "ultrasonic-serial",
+  "dht-serial",
+  "joystick-serial",
+  "ir-read-serial"
+]);
+
+function stepUsesSerial(step: ProgramStep): boolean {
+  if (SERIAL_STEP_KINDS.has(step.kind)) return true;
+  switch (step.kind) {
+    case "if-pin":
+      return step.then.some(stepUsesSerial);
+    case "if-pin-else":
+      return step.then.some(stepUsesSerial) || (step.else ?? []).some(stepUsesSerial);
+    case "repeat":
+    case "while-pin":
+      return step.body.some(stepUsesSerial);
+    default:
+      return false;
+  }
+}
+
 export function collectLibraries(project: ProjectDocument, catalog: Catalog): LibraryDependency[] {
   const definitions = new Map(catalog.components.map((component) => [component.id, component]));
   return uniqueLibraries(
@@ -324,17 +349,7 @@ export function generateSketch(project: ProjectDocument, catalog: Catalog): Gene
     libraries.push(...(definition.runtime.libraries ?? []));
   }
 
-  const needsSerial = project.program.some((step) =>
-    [
-      "serial-print",
-      "read-analog-serial",
-      "read-digital-serial",
-      "ultrasonic-serial",
-      "dht-serial",
-      "joystick-serial",
-      "ir-read-serial"
-    ].includes(step.kind)
-  );
+  const needsSerial = project.program.some(stepUsesSerial);
   if (needsSerial) {
     setup.unshift("Serial.begin(9600);");
   }

@@ -91,14 +91,20 @@ describe("circuit runtime", () => {
     const pressedSnapshot = runtime.getSnapshot();
     expect(pressedSnapshot.serialLog.join("\n")).toContain("pressed");
     expect(pressedSnapshot.componentState[ledId ?? ""]).toMatchObject({ VALUE: "HIGH" });
-    expect(pressedSnapshot.pinValues["13"]).toBe("HIGH");
+    expect(pressedSnapshot.pinValues["8"]).toBe("HIGH");
 
     runtime.setInput("2", "HIGH");
     runtime.run(3);
     const releasedSnapshot = runtime.getSnapshot();
     expect(releasedSnapshot.serialLog.join("\n")).toContain("released");
     expect(releasedSnapshot.componentState[ledId ?? ""]).toMatchObject({ VALUE: "LOW" });
-    expect(releasedSnapshot.pinValues["13"]).toBe("LOW");
+    expect(releasedSnapshot.pinValues["8"]).toBe("LOW");
+  });
+
+  it("allows multiple components to share power rails without a false shared-signal warning", () => {
+    const snapshot = createRuntimeFromProject(starterProjects.buttonLed).getSnapshot();
+
+    expect(snapshot.warnings).not.toContain("Board pin GND is connected by multiple signals.");
   });
 
   it("records unsupported blocks but keeps moving", () => {
@@ -211,5 +217,21 @@ describe("circuit runtime", () => {
 
     expect(snapshot.componentState.joystick_1).toMatchObject({ X: 800, Y: 250, BUTTON: "LOW" });
     expect(snapshot.serialLog.join("\n")).toContain("joystick_1: x 800 y 250 button LOW");
+  });
+
+  it("uses the live HC-SR04 target distance for every Quick Preview reading", () => {
+    const sensorId = starterProjects.ultrasonicDistance.components[0]!.id;
+    const runtime = createRuntimeFromProject({
+      ...starterProjects.ultrasonicDistance,
+      program: [{ kind: "ultrasonic-serial", componentId: sensorId, label: "distance_cm" }]
+    });
+
+    runtime.setComponentState(sensorId, "targetDistanceCm", 20);
+    runtime.step();
+    runtime.setComponentState(sensorId, "targetDistanceCm", 200);
+    const snapshot = runtime.step();
+
+    expect(snapshot.serialLog.slice(-2)).toEqual(["distance_cm: 20", "distance_cm: 200"]);
+    expect(snapshot.componentState[sensorId]).toMatchObject({ DISTANCECM: 200, TARGETDISTANCECM: 200 });
   });
 });

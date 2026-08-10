@@ -1,5 +1,6 @@
 import type { AgentCliStatus, UploadReadiness } from "./uploadReadiness";
 import type { WiringDiagnostic } from "./wiringDiagnostics";
+import type { LibraryReadiness } from "./libraryReadiness";
 
 export type DeviceWorkflowAction =
   | "check-agent"
@@ -9,6 +10,7 @@ export type DeviceWorkflowAction =
   | "install-core"
   | "install-libraries"
   | "compile"
+  | "prove-firmware"
   | "upload"
   | "monitor"
   | "none";
@@ -33,6 +35,7 @@ export type DeviceWorkflow = {
 };
 
 export type DeviceWorkflowInput = {
+  experience?: "web" | "desktop";
   agentOnline: boolean;
   cliStatus: AgentCliStatus | null;
   packageIndexNeeded: boolean;
@@ -44,10 +47,11 @@ export type DeviceWorkflowInput = {
   coreReady: boolean;
   coreState: DeviceWorkflowRunState;
   selectedPort: string;
-  libraries: string[];
-  librariesReady: boolean;
+  libraryReadiness: LibraryReadiness;
   uploadReadiness: UploadReadiness;
   compileState: DeviceWorkflowRunState;
+  firmwareProofRequired: boolean;
+  firmwareProven: boolean;
   uploadState: DeviceWorkflowRunState;
   serialOpen: boolean;
   wiringDiagnostics: WiringDiagnostic[];
@@ -77,6 +81,8 @@ function actionLabel(action: DeviceWorkflowAction) {
       return "Install libraries";
     case "compile":
       return "Compile";
+    case "prove-firmware":
+      return "Simulate & prove";
     case "upload":
       return "Upload";
     case "monitor":
@@ -92,13 +98,15 @@ export function collectDeviceWorkflow(input: DeviceWorkflowInput): DeviceWorkflo
   const hasTarget = hasValue(input.fqbn);
   const hasCore = hasValue(input.core);
   const hasPort = hasValue(input.selectedPort);
-  const libraryCount = input.libraries.length;
-  const librariesDone = libraryCount === 0 || input.librariesReady || input.compileState === "success" || input.uploadState === "success";
+  const librariesDone = input.libraryReadiness.ready
+    || input.uploadState === "success"
+    || (!input.firmwareProofRequired && input.compileState === "success");
   const coreDone = input.coreReady || input.compileState === "success" || input.uploadState === "success";
   const hasWiringErrors = input.wiringDiagnostics.some((diagnostic) => diagnostic.severity === "error");
   const hasWiringWarnings = input.wiringDiagnostics.some((diagnostic) => diagnostic.severity === "warning");
   const compileDone = input.compileState === "success" || input.uploadState === "success";
   const uploadDone = input.uploadState === "success";
+  const firmwareProofDone = !input.firmwareProofRequired || input.firmwareProven || uploadDone;
 
   const steps: DeviceWorkflowStep[] = [
     {
@@ -106,9 +114,13 @@ export function collectDeviceWorkflow(input: DeviceWorkflowInput): DeviceWorkflo
       label: "Agent + CLI",
       detail: agentReady
         ? `Ready through ${input.cliStatus?.cli ?? "arduino-cli"}.`
-        : input.agentOnline
-          ? input.cliStatus?.error ?? "Arduino CLI needs attention."
-          : "Start the local agent, then check again.",
+        : input.experience === "desktop"
+          ? input.agentOnline
+            ? "Use Hardware Setup Status to verify the included Arduino tools."
+            : "Reopen Arduino Blocks Lab, then check Hardware Setup Status."
+          : input.agentOnline
+            ? input.cliStatus?.error ?? "Arduino CLI needs attention."
+            : "Start the local agent, then check again.",
       state: agentReady ? "done" : "blocked",
       action: "check-agent"
     },
@@ -179,8 +191,16 @@ export function collectDeviceWorkflow(input: DeviceWorkflowInput): DeviceWorkflo
     {
       id: "libraries",
       label: "Libraries",
-      detail: libraryCount > 0 ? `${libraryCount} external librar${libraryCount === 1 ? "y" : "ies"}: ${input.libraries.join(", ")}` : "No external libraries needed.",
-      state: librariesDone ? "done" : agentReady ? "current" : "waiting",
+      detail: input.libraryReadiness.detail,
+      state: librariesDone
+        ? "done"
+        : input.libraryReadiness.status === "checking"
+          ? "current"
+          : input.libraryReadiness.status === "unpinned" || input.libraryReadiness.status === "unavailable"
+            ? "blocked"
+            : agentReady
+              ? "current"
+              : "waiting",
       action: "install-libraries"
     },
     {
@@ -211,6 +231,19 @@ export function collectDeviceWorkflow(input: DeviceWorkflowInput): DeviceWorkflo
       action: "compile"
     },
     {
+      id: "simulate-proof",
+      label: "Simulator proof",
+      detail: !input.firmwareProofRequired
+        ? "An exact compiled-firmware proof is not required for this target."
+        : input.firmwareProven
+          ? "This exact compiled firmware ran in the Uno simulator."
+          : compileDone
+            ? "Open Test and choose Run or Step once before uploading."
+            : "Compile the exact Uno firmware before proving it in the simulator.",
+      state: firmwareProofDone ? "done" : compileDone ? "current" : "waiting",
+      action: "prove-firmware"
+    },
+    {
       id: "upload",
       label: "Upload",
       detail:
@@ -220,12 +253,14 @@ export function collectDeviceWorkflow(input: DeviceWorkflowInput): DeviceWorkflo
             ? "Upload failed. Check port, bootloader, and board target."
             : uploadDone
               ? `Uploaded to ${input.selectedPort}.`
-              : input.uploadReadiness.readyToUpload && compileDone
+              : input.uploadReadiness.readyToUpload && compileDone && firmwareProofDone
                 ? "Send the sketch to the connected Arduino."
+                : input.uploadReadiness.readyToUpload && compileDone
+                  ? "Run or step the exact compiled firmware in Test first."
                 : input.uploadReadiness.readyToUpload
                   ? "Compile first, then upload."
                   : "Waiting for USB port and compile readiness.",
-      state: uploadDone ? "done" : input.uploadState === "running" ? "current" : input.uploadState === "error" ? "blocked" : input.uploadReadiness.readyToUpload && compileDone ? "current" : "waiting",
+      state: uploadDone ? "done" : input.uploadState === "running" ? "current" : input.uploadState === "error" ? "blocked" : input.uploadReadiness.readyToUpload && compileDone && firmwareProofDone ? "current" : "waiting",
       action: "upload"
     },
     {

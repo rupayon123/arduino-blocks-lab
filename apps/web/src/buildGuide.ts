@@ -5,6 +5,7 @@ import { collectWiringDiagnostics } from "./wiringDiagnostics";
 
 export type BuildGuideOptions = {
   includeSketch?: boolean;
+  experience?: "web" | "desktop";
 };
 
 function pinValue(value: PinValue | undefined): string {
@@ -140,7 +141,9 @@ export function createBuildGuide(project: ProjectDocument, catalog: Catalog, opt
     ...checkLines(project, catalog, generated),
     "",
     "## Upload Steps",
-    "- Run the local Arduino Blocks Lab agent.",
+    options.experience === "desktop"
+      ? "- Arduino Blocks Lab starts its secure hardware helper automatically."
+      : "- Run the local Arduino Blocks Lab agent.",
     "- Connect the Arduino over USB.",
     "- Click Detect, install any listed libraries, then Compile.",
     "- Upload only after the board target, USB port, and wiring checks look right."

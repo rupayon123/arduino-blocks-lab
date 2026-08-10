@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 const cli = process.env.ARDUINO_CLI_PATH || "arduino-cli";
 const port = Number(process.env.ABL_AGENT_PORT ?? 47631);
 const agentBase = `http://127.0.0.1:${port}`;
+let sessionToken = "";
 
 function fail(message) {
   console.error(`FAIL: ${message}`);
@@ -47,9 +48,22 @@ function checkCliVersion() {
 }
 
 async function postRpc(method, params = {}) {
+  if (!sessionToken) {
+    const sessionResponse = await fetch(`${agentBase}/session`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client: "preflight" })
+    });
+    const sessionPayload = await sessionResponse.json();
+    if (!sessionResponse.ok || !sessionPayload.ok || typeof sessionPayload.data?.token !== "string") {
+      throw new Error(sessionPayload.error || `Agent pairing failed ${sessionResponse.status} ${sessionResponse.statusText}`);
+    }
+    sessionToken = sessionPayload.data.token;
+  }
+
   const response = await fetch(`${agentBase}/rpc`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-ABL-Session": sessionToken },
     body: JSON.stringify({ method, params })
   });
 

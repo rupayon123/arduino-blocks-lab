@@ -21,6 +21,16 @@ describe("normalizePackageIndexUrls", () => {
     expect(() => normalizePackageIndexUrls("file:///tmp/package.json")).toThrow("Unsupported Boards Manager URL protocol");
     expect(() => normalizePackageIndexUrls("http://example.com/package.json")).toThrow("Unsupported Boards Manager URL protocol");
   });
+
+  it("rejects credentialed and local/private network targets", () => {
+    expect(() => normalizePackageIndexUrls("https://user:secret@example.com/package.json")).toThrow("credentials");
+    expect(() => normalizePackageIndexUrls("https://localhost/package.json")).toThrow("local or private");
+    expect(() => normalizePackageIndexUrls("https://127.0.0.1/package.json")).toThrow("local or private");
+    expect(() => normalizePackageIndexUrls("https://192.168.1.20/package.json")).toThrow("local or private");
+    expect(() => normalizePackageIndexUrls("https://[::1]/package.json")).toThrow("local or private");
+    expect(() => normalizePackageIndexUrls("https://[::ffff:127.0.0.1]/package.json")).toThrow("local or private");
+    expect(normalizePackageIndexUrls("https://fctools.example.com/package.json")).toEqual(["https://fctools.example.com/package.json"]);
+  });
 });
 
 describe("extractPackageIndexUrls", () => {

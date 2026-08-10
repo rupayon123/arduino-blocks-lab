@@ -1,14 +1,21 @@
-import type { BoardDefinition, ComponentDefinition, ProjectDocument, PinValue } from "@abl/block-schema";
+import type { BoardDefinition, CircuitEndpoint, ComponentDefinition, ProjectDocument, PinValue } from "@abl/block-schema";
 import { components as defaultComponents } from "@abl/catalog";
+import { collectElectricalSafetyFindings } from "./electricalSafety";
+import { migrateProjectToCurrentVersion } from "./projectStorage";
 
 export type WiringDiagnostic = {
+  id?: string;
   severity: "error" | "warning" | "tip";
   title: string;
   message: string;
+  repair?: string;
   componentIds?: string[];
+  netIds?: string[];
+  wireIds?: string[];
+  fidelity?: "teaching-rule";
 };
 
-const ignoredPinKeys = new Set(["power", "ground", "address", "type", "count", "columns", "rows", "width", "height"]);
+const ignoredPinKeys = new Set(["power", "ground", "address", "type", "count", "columns", "rows", "width", "height", "resistance"]);
 
 function normalizeBoardPin(value: PinValue | undefined): string | undefined {
   if (value === undefined || typeof value === "boolean") return undefined;
@@ -34,6 +41,34 @@ function needsAnalog(definition: ComponentDefinition, pinName: string) {
   return pinLabel(definition, pinName).includes("analog");
 }
 
+function componentPinKey(componentId: string, pinName: string) {
+  return `${componentId}\u0000${pinName}`;
+}
+
+function directBoardPins(project: ProjectDocument) {
+  const result = new Map<string, Set<string>>();
+
+  for (const net of project.nets ?? []) {
+    const boardPins = net.endpoints
+      .filter((endpoint): endpoint is Extract<CircuitEndpoint, { kind: "board-pin" }> =>
+        endpoint.kind === "board-pin" && endpoint.boardId === project.boardId
+      )
+      .map((endpoint) => normalizeBoardPin(endpoint.pin))
+      .filter((pin): pin is string => Boolean(pin));
+    if (boardPins.length === 0) continue;
+
+    for (const endpoint of net.endpoints) {
+      if (endpoint.kind !== "component-pin") continue;
+      const key = componentPinKey(endpoint.componentId, endpoint.pin);
+      const pins = result.get(key) ?? new Set<string>();
+      boardPins.forEach((pin) => pins.add(pin));
+      result.set(key, pins);
+    }
+  }
+
+  return result;
+}
+
 export function collectWiringDiagnostics(
   project: ProjectDocument,
   board: BoardDefinition | undefined,
@@ -41,6 +76,7 @@ export function collectWiringDiagnostics(
 ): WiringDiagnostic[] {
   const diagnostics: WiringDiagnostic[] = [];
   const componentDefinitions = new Map(definitions.map((definition) => [definition.id, definition]));
+  const canonicalProject = migrateProjectToCurrentVersion(project);
 
   if (!board) {
     return [
@@ -52,7 +88,7 @@ export function collectWiringDiagnostics(
     ];
   }
 
-  if (project.components.length === 0) {
+  if (canonicalProject.components.length === 0) {
     diagnostics.push({
       severity: "tip",
       title: "No hardware yet",
@@ -62,8 +98,9 @@ export function collectWiringDiagnostics(
 
   const boardPins = new Set([...board.digitalPins, ...board.analogPins]);
   const pinUsage = new Map<string, Array<{ componentId: string; label: string; pinName: string }>>();
+  const directPins = directBoardPins(canonicalProject);
 
-  for (const instance of project.components) {
+  for (const instance of canonicalProject.components) {
     const definition = componentDefinitions.get(instance.componentId);
     if (!definition) {
       diagnostics.push({
@@ -108,9 +145,11 @@ export function collectWiringDiagnostics(
         });
       }
 
-      const current = pinUsage.get(pin) ?? [];
-      current.push({ componentId: instance.id, label: instance.label, pinName });
-      pinUsage.set(pin, current);
+      if (directPins.get(componentPinKey(instance.id, pinName))?.has(pin)) {
+        const current = pinUsage.get(pin) ?? [];
+        current.push({ componentId: instance.id, label: instance.label, pinName });
+        pinUsage.set(pin, current);
+      }
     }
   }
 
@@ -124,13 +163,15 @@ export function collectWiringDiagnostics(
     });
   }
 
-  if (project.components.length > 0 && project.program.length === 0) {
+  if (canonicalProject.components.length > 0 && canonicalProject.program.length === 0) {
     diagnostics.push({
       severity: "tip",
       title: "No blocks yet",
       message: "Add blocks so the hardware has behavior."
     });
   }
+
+  diagnostics.push(...collectElectricalSafetyFindings(canonicalProject, board, definitions));
 
   return diagnostics;
 }

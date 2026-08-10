@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">Arduino Blocks Lab</title>
+  <desc id="desc">A blue circuit board tile with colorful learning blocks.</desc>
+  <rect width="512" height="512" fill="#087fb6"/>
+  <rect x="70" y="70" width="372" height="372" rx="76" fill="#ffffff"/>
+  <rect x="112" y="126" width="164" height="72" rx="24" fill="#8ad9ff"/>
+  <circle cx="144" cy="162" r="11" fill="#087fb6"/>
+  <path d="M177 162h61" stroke="#087fb6" stroke-width="18" stroke-linecap="round"/>
+  <rect x="194" y="220" width="206" height="72" rx="24" fill="#ffc83d"/>
+  <circle cx="226" cy="256" r="11" fill="#8b5c00"/>
+  <path d="M259 256h103" stroke="#8b5c00" stroke-width="18" stroke-linecap="round"/>
+  <rect x="112" y="314" width="226" height="72" rx="24" fill="#49b97c"/>
+  <circle cx="144" cy="350" r="11" fill="#075d38"/>
+  <path d="M177 350h123" stroke="#075d38" stroke-width="18" stroke-linecap="round"/>
+  <path d="M276 162h56c38 0 68 31 68 68v26" fill="none" stroke="#f36c52" stroke-width="18" stroke-linecap="round"/>
+</svg>

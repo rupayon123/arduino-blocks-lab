@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderAgentLandingPage, type AgentLandingStatus } from "./landingPage";
+import { renderAgentLandingPage, renderUploadConfirmationPage, type AgentLandingStatus } from "./landingPage";
 
 function status(overrides: Partial<AgentLandingStatus> = {}): AgentLandingStatus {
   return {
@@ -52,5 +52,63 @@ describe("renderAgentLandingPage", () => {
     expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
     expect(html).toContain("bad &lt;b&gt;detail&lt;/b&gt;");
     expect(html).toContain("https://example.com/?x=&lt;tag&gt;");
+  });
+
+  it("shows pending local upload confirmations without exposing unescaped board data", () => {
+    const html = renderAgentLandingPage(
+      status({
+        pendingConfirmations: [
+          {
+            id: "safe-id",
+            state: "pending",
+            sketchName: "<Blink>",
+            board: "arduino:avr:uno",
+            port: "<script>bad()</script>",
+            expiresAt: Date.now() + 60_000
+          }
+        ]
+      })
+    );
+    expect(html).toContain("Upload confirmation");
+    expect(html).toContain("/confirm/safe-id");
+    expect(html).toContain("&lt;Blink&gt;");
+    expect(html).not.toContain("<script>bad()</script>");
+  });
+});
+
+describe("renderUploadConfirmationPage", () => {
+  it("requires an explicit one-upload decision and escapes action details", () => {
+    const html = renderUploadConfirmationPage({
+      id: "confirmation-id",
+      state: "pending",
+      sketchName: "Blink <unsafe>",
+      board: "arduino:avr:uno",
+      port: "/dev/cu.usbmodem101",
+      reviewToken: "r".repeat(43),
+      expiresAt: Date.now() + 60_000
+    });
+    expect(html).toContain("Approve one upload");
+    expect(html).toContain('name="decision" value="deny"');
+    expect(html).toContain(`name="reviewToken" value="${"r".repeat(43)}"`);
+    expect(html).toContain("Blink &lt;unsafe&gt;");
+    expect(html).not.toContain("Blink <unsafe>");
+  });
+
+  it("shows the exact firmware SHA bound to an artifact-upload approval", () => {
+    const artifactHash = "a".repeat(64);
+    const html = renderUploadConfirmationPage({
+      id: "confirmation-id",
+      state: "pending",
+      sketchName: "compile-uno-blink-1",
+      board: "arduino:avr:uno",
+      port: "/dev/cu.usbmodem101",
+      artifactHash,
+      reviewToken: "r".repeat(43),
+      expiresAt: Date.now() + 60_000
+    });
+
+    expect(html).toContain("Firmware SHA-256");
+    expect(html).toContain(artifactHash);
+    expect(html).toContain("exact firmware artifact");
   });
 });

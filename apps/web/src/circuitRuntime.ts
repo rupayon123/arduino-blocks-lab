@@ -47,7 +47,7 @@ type RuntimeFrameWhile = {
 
 type RuntimeFrame = RuntimeFrameRoot | RuntimeFrameRepeat | RuntimeFrameWhile;
 
-type RuntimeConfig = {
+export type CircuitRuntimeConfig = {
   project: Pick<ProjectDocument, "components" | "program" | "pinAssignments" | "connections" | "simulationState">;
   definitions: ComponentDefinition[];
   initialState?: SimulationState;
@@ -80,6 +80,7 @@ type RuntimeState = {
 
 const MAX_WHILE_ITERATIONS = 200;
 const MAX_RUN_STEPS = 220;
+const sharedRailPins = new Set(["GND", "5V", "3V3", "3.3V", "VCC", "VIN"]);
 
 function normalizePinToken(value: unknown): string {
   if (value === undefined || value === null) return "";
@@ -159,7 +160,11 @@ function createPinMaps(
     componentToBoardPins.set(componentId, byPin);
 
     const existing = boardToComponent.get(boardPin);
-    if (existing?.kind === "component") {
+    if (
+      existing?.kind === "component" &&
+      !sharedRailPins.has(boardPin) &&
+      (existing.componentId !== componentId || existing.pin !== pinName)
+    ) {
       warnings.push(`Board pin ${boardPin} is connected by multiple signals.`);
     }
 
@@ -283,7 +288,7 @@ function makePinFinderAny(componentToBoardPins: Map<string, Map<string, string>>
   };
 }
 
-export function createCircuitRuntime(config: RuntimeConfig): CircuitRuntimeController {
+export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRuntimeController {
   const componentsById = new Map(config.project.components.map((instance) => [instance.id, instance] as const));
   const callStack: RuntimeFrame[] = [];
 
@@ -743,14 +748,25 @@ export function createCircuitRuntime(config: RuntimeConfig): CircuitRuntimeContr
       }
 
       case "ultrasonic-serial": {
-        const distance = clamp(asNumber(getComponentPinValue(step.componentId, "distanceCm", 42)), 2, 400);
+        const legacyDistance = getComponentPinValue(step.componentId, "distanceCm", 42);
+        const distance = clamp(
+          asNumber(getComponentPinValue(step.componentId, "targetDistanceCm", legacyDistance)),
+          2,
+          400
+        );
+        setComponentStateValue(step.componentId, "targetDistanceCm", distance);
         setComponentStateValue(step.componentId, "distanceCm", distance);
         appendSerialLine(`${step.label ?? step.componentId}: ${Math.round(distance)}`);
         break;
       }
 
       case "dht-serial": {
-        const tempC = clamp(asNumber(getComponentPinValue(step.componentId, "tempC", 22)), -40, 125);
+        const legacyTempC = getComponentPinValue(step.componentId, "tempC", 22);
+        const tempC = clamp(
+          asNumber(getComponentPinValue(step.componentId, "temperatureC", legacyTempC)),
+          -40,
+          125
+        );
         const humidity = clamp(asNumber(getComponentPinValue(step.componentId, "humidity", 45)), 0, 100);
         appendSerialLine(`${step.componentId}_temp: ${Math.round(tempC)}`);
         appendSerialLine(`${step.componentId}_humidity: ${Math.round(humidity)}%`);

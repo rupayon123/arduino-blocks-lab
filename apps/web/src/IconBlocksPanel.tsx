@@ -1,6 +1,7 @@
 import {
   ArrowDown,
   ArrowUp,
+  Cable,
   Clock3,
   Cpu,
   Gauge,
@@ -9,7 +10,6 @@ import {
   Play,
   RadioTower,
   RotateCcw,
-  Sparkles,
   Trash2,
   Zap
 } from "lucide-react";
@@ -21,7 +21,8 @@ type Props = {
   project: ProjectDocument;
   componentDefinitions: ComponentDefinition[];
   onProgramChange: (program: ProgramStep[]) => void;
-  onOpenCircuit: () => void;
+  onOpenWire: () => void;
+  onTestProject: () => void;
   onOpenCode: () => void;
 };
 
@@ -43,7 +44,7 @@ function move<T>(items: T[], from: number, to: number): T[] {
   return next;
 }
 
-export default function IconBlocksPanel({ project, componentDefinitions, onProgramChange, onOpenCircuit, onOpenCode }: Props) {
+export default function IconBlocksPanel({ project, componentDefinitions, onProgramChange, onOpenWire, onTestProject, onOpenCode }: Props) {
   const actions = createIconBlockActions(project, componentDefinitions);
   const cards = createIconBlockCards(project.program, project.components);
 
@@ -63,13 +64,17 @@ export default function IconBlocksPanel({ project, componentDefinitions, onProgr
           <strong>{project.name}</strong>
         </div>
         <div className="icon-hero-actions">
-          <button onClick={onOpenCircuit}>
-            <Sparkles size={16} />
-            Circuit
+          <button onClick={onOpenWire}>
+            <Cable size={16} />
+            Wire
+          </button>
+          <button onClick={onTestProject}>
+            <Play size={16} />
+            Test
           </button>
           <button onClick={onOpenCode}>
             <Zap size={16} />
-            Code
+            View code
           </button>
         </div>
       </section>
@@ -145,9 +150,9 @@ export default function IconBlocksPanel({ project, componentDefinitions, onProgr
             ))}
           </div>
           <div className="icon-outcome-actions">
-            <button onClick={onOpenCircuit}>
+            <button onClick={onTestProject}>
               <Play size={16} />
-              Preview
+              Test project
             </button>
             <button onClick={() => onProgramChange([])} disabled={project.program.length === 0}>
               <RotateCcw size={16} />
