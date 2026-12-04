@@ -1,0 +1,17 @@
+{
+  "foundation-work": {
+    "parent": "0236f4db3ff69627f1eefc3a5515b03fe4aed52f",
+    "uncompressedBytes": 872795,
+    "sha256": "82fd8079a57099eca3d7e6e718e68b6dd5a9519ece2a4f10e602f5caf75cb97c"
+  },
+  "integration-work": {
+    "parent": "ee3e10ff3141968fea8892ebf8b2ba5cf008ec65",
+    "uncompressedBytes": 558407,
+    "sha256": "61d876d174c9d673d41564de36314a6bd759d095161284daea80eed3f5cf4754"
+  },
+  "learner-recovery": {
+    "parent": "ee3e10ff3141968fea8892ebf8b2ba5cf008ec65",
+    "uncompressedBytes": 772544,
+    "sha256": "26824d2da3758731a17e3b99166bbc97f1b04ca98eaa9ed465b89be2b9c50013"
+  }
+}
