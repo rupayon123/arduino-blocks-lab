@@ -147,6 +147,30 @@ export type ComponentInstance = {
   configuration?: PartProperties;
 };
 
+export function retainedProgramPinField(componentId: string, terminal: string) {
+  if (terminal === "signal" && componentId === "led") return "ledProgramPin";
+  if (terminal === "signal" && componentId === "button") return "buttonProgramPin";
+  if (terminal === "signal" && componentId === "potentiometer") return "potentiometerProgramPin";
+  if (terminal === "signal" && componentId === "servo") return "servoProgramPin";
+  if (terminal === "signal" && componentId === "neopixel-strip") return "neoPixelProgramPin";
+  if (terminal === "signal" && componentId === "buzzer") return "buzzerProgramPin";
+  if (terminal === "signal" && (componentId === "dht11" || componentId === "dht22")) return "dhtProgramPin";
+  if (componentId === "ultrasonic-hcsr04") {
+    if (terminal === "trigger") return "triggerProgramPin";
+    if (terminal === "echo") return "echoProgramPin";
+  }
+}
+
+export function componentProgramPin(component: ComponentInstance, terminal: string): PinValue | undefined {
+  const connectedPin = component.pins[terminal];
+  if (connectedPin !== undefined && String(connectedPin).trim().toUpperCase() !== "NC") return connectedPin;
+  const field = retainedProgramPinField(component.componentId, terminal);
+  const retainedPin = field ? component.configuration?.[field] : undefined;
+  if (typeof retainedPin === "number" && Number.isSafeInteger(retainedPin) && retainedPin >= 0) return retainedPin;
+  if (typeof retainedPin === "string" && /^(?:[AD])?\d+$/u.test(retainedPin)) return retainedPin;
+  return connectedPin;
+}
+
 export type BlockValueType = "boolean" | "number" | "string" | "color" | "component" | "pin";
 
 export type BlockInputDefinition = {
@@ -178,6 +202,7 @@ export type ProgramStep =
   | { kind: "analog-write"; componentId?: string; pin?: PinValue; value: number | string }
   | { kind: "delay"; ms: number }
   | { kind: "delay-microseconds"; us: number }
+  | { kind: "serial-echo" }
   | { kind: "serial-print"; value: string; newline?: boolean }
   | { kind: "read-analog-serial"; componentId?: string; pin?: PinValue; label?: string }
   | { kind: "read-digital-serial"; componentId?: string; pin?: PinValue; label?: string }
@@ -329,7 +354,7 @@ export type SimulationState = {
   delayRemainingMs?: number;
 };
 
-export type LessonStepAction = "build" | "wire" | "code" | "test" | "upload" | "reflect";
+export type LessonStepAction = "build" | "wire" | "code" | "test" | "quick-preview" | "compiled-preview" | "pin-timing" | "upload" | "reflect";
 
 export type LessonStep = {
   title: string;

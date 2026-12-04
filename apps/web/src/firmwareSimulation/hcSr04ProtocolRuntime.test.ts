@@ -1,6 +1,8 @@
 import type { ProjectDocument } from "@abl/block-schema";
+import { starterProjects } from "@abl/catalog";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { COMPILER_CONTRACT_VERSION, type FirmwareArtifact } from "../compilerAdapter";
+import { deleteCircuitWire } from "../circuitDocument";
 import type { PreparedFirmwareSimulationSessionConfig } from "./protocol";
 import { CompiledUnoFirmwareRuntime } from "./runtime";
 
@@ -16,6 +18,7 @@ const fixtureState = vi.hoisted(() => ({
     distanceCm: number;
   }>,
   distanceUpdates: [] as number[],
+  echoUpdates: [] as boolean[],
   peripheralCount: 0,
 }));
 
@@ -32,6 +35,8 @@ vi.mock("@abl/avr-simulator", async (importOriginal) => {
     }
     connect() {}
     reset() {}
+    getMeasurement() { return undefined; }
+    setEchoEnabled(enabled: boolean) { fixtureState.echoUpdates.push(enabled); }
     setDistanceCm(distanceCm: number) {
       if (!Number.isFinite(distanceCm) || distanceCm < 2 || distanceCm > 400) {
         throw new RangeError("HC-SR04 distance must be between 2 and 400 cm");
@@ -139,6 +144,7 @@ describe("compiled HC-SR04 project peripheral", () => {
   beforeEach(() => {
     fixtureState.hcOptions.length = 0;
     fixtureState.distanceUpdates.length = 0;
+    fixtureState.echoUpdates.length = 0;
     fixtureState.peripheralCount = 0;
   });
 
@@ -156,7 +162,10 @@ describe("compiled HC-SR04 project peripheral", () => {
     expect(fixtureState.distanceUpdates).toEqual([20, 200]);
     expect(() => runtime.setUltrasonicDistance("distance-sensor", 401)).toThrow("between 2 and 400");
 
+    runtime.setUltrasonicEcho("distance-sensor", false);
+    expect(fixtureState.echoUpdates).toEqual([false]);
     runtime.reset();
+    expect(fixtureState.echoUpdates).toEqual([false, true]);
     expect(fixtureState.distanceUpdates.at(-1)).toBe(42);
     expect(runtime.snapshot().componentState["distance-sensor"]?.targetDistanceCm).toBe(42);
   });
@@ -179,5 +188,12 @@ describe("compiled HC-SR04 project peripheral", () => {
     );
     expect(fixtureState.hcOptions).toEqual([]);
     expect(fixtureState.peripheralCount).toBe(0);
+  });
+
+  it.each(["ultrasonic-trigger-wire", "ultrasonic-echo-wire"])("omits the response when %s is open", (wire) => {
+    const disconnected = deleteCircuitWire(starterProjects.ultrasonicDistance, wire);
+    new CompiledUnoFirmwareRuntime(session(disconnected), "main-thread");
+    expect(fixtureState.peripheralCount).toBe(0);
+    expect(fixtureState.hcOptions).toEqual([]);
   });
 });

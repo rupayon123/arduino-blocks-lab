@@ -44,7 +44,7 @@ export function createFirmwareSimulationCapabilityReport(
       "PWM pins expose their instantaneous digital level unless a listed selected-protocol model reconstructs the higher-level command.",
       "Serial events contain newline-terminated bytes transmitted by the sketch on USART0 only.",
       "Session virtual time follows explicit advance requests; event timestamps retain the actual AVR instruction-cycle boundary.",
-      "Voltage, current, contention, breadboard parasitics, and component damage are not electrically simulated."
+      "Ideal two-resistor dividers between fixed Uno rails can drive ADC inputs. General circuit voltages, current, contention, breadboard parasitics, and component damage are outside this model."
     ]
   };
 }

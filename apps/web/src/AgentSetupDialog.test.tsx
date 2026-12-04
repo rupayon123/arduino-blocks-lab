@@ -68,12 +68,14 @@ describe("AgentSetupDialog", () => {
     expect(document.activeElement?.getAttribute("role")).toBe("tab");
     expect(document.activeElement?.textContent).toContain("macOS");
     expect(document.body.style.overflow).toBe("hidden");
+    expect(view.opener.hasAttribute("inert")).toBe(true);
 
     act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(view.onClose).toHaveBeenCalledTimes(1);
 
     act(() => view.root.unmount());
     expect(document.body.style.overflow).toBe("auto");
+    expect(view.opener.hasAttribute("inert")).toBe(false);
     expect(document.activeElement).toBe(view.opener);
   });
 
@@ -140,9 +142,68 @@ describe("AgentSetupDialog", () => {
     expect(html).toContain("No Terminal, Node.js, or repository clone is needed");
     expect(html).toContain("Arduino CLI 1.5.1 included");
     expect(html).toContain("Servo@1.3.0 is not installed");
-    expect(html).toContain("macOS may separately ask to install Rosetta");
+    expect(html).toContain("The Mac classroom kit includes the native Uno compiler");
     expect(html).not.toContain('role="tablist"');
     expect(html).not.toContain("Copy all commands");
     expect(html).not.toContain("brew install");
+  });
+
+  it("keeps the helper retry focused and announces the result without starting a second check", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    let finishCheck!: (connected: boolean) => void;
+    const check = vi.fn(() => new Promise<boolean>(resolve => { finishCheck = resolve; }));
+    const prepare = vi.fn();
+    try {
+      act(() => root.render(
+        <AgentSetupDialog
+          variant="desktop"
+          selectedPlatform="mac"
+          onPlatformChange={vi.fn()}
+          onCopy={vi.fn()}
+          onClose={vi.fn()}
+          onCheckLocalHelper={check}
+          onPrepareArduinoUno={prepare}
+        />
+      ));
+      const button = container.querySelector<HTMLButtonElement>(".desktop-setup-primary")!;
+      expect(document.activeElement).toBe(button);
+      expect(button.textContent).toBe("Check local helper");
+      expect(container.textContent).toContain("Start Arduino Blocks Lab.command");
+      expect(container.textContent).not.toContain("Preparing Arduino Uno");
+      act(() => { button.click(); button.click(); });
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      expect(container.querySelector('[role="status"]')?.textContent).toBe("Checking the local helper…");
+      await act(async () => finishCheck(false));
+      expect(button.getAttribute("aria-disabled")).toBeNull();
+      expect(container.querySelector('[role="status"]')?.textContent).toBe("The local helper is still offline.");
+      expect(document.activeElement).toBe(button);
+      expect(prepare).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("focuses the desktop dialog when its preparation action is disabled", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+
+    act(() =>
+      root.render(
+        <AgentSetupDialog
+          variant="desktop"
+          selectedPlatform="mac"
+          onPlatformChange={vi.fn()}
+          onCopy={vi.fn()}
+          onClose={vi.fn()}
+        />
+      )
+    );
+
+    expect(document.activeElement?.getAttribute("role")).toBe("dialog");
+    act(() => root.unmount());
   });
 });

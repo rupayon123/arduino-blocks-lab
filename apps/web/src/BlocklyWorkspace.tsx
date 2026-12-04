@@ -1,12 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import * as Blockly from "blockly/core";
-import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import * as Blockly from "blockly";
+import { KeyboardNavigation } from "@blockly/keyboard-navigation";
+import { Keyboard, Maximize, Minus, PanelLeftClose, PanelLeftOpen, Plus } from "lucide-react";
 import type { ComponentDefinition, ComponentInstance, ProgramStep } from "@abl/block-schema";
 import { registerArduinoBlocks, setBlocklyComponentDefinitionProvider, setBlocklyComponentProvider, toolbox } from "./blocklyBlocks";
 import { workspaceToProgram } from "./workspaceToProgram";
 import type { ThemePreference } from "./theme";
 
+import BlockFinder from "./BlockFinder";
+import "./blockEditor.css";
+
+type BlocklyWorkspaceSnapshot = { program: ProgramStep[]; blocksXml: string };
+
+export type BlocklyWorkspaceHandle = {
+  focusEditor: () => boolean;
+  syncPendingEdits: () => BlocklyWorkspaceSnapshot | null | undefined;
+};
+
 type Props = {
+  ref?: Ref<BlocklyWorkspaceHandle>;
   components: ComponentInstance[];
   componentDefinitions: ComponentDefinition[];
   xml: string;
@@ -53,6 +65,28 @@ const darkBlocklyTheme = Blockly.Theme.defineTheme("ablDark", {
 const emptyBlocklyXml = "<xml xmlns=\"https://developers.google.com/blockly/xml\"/>";
 const visibleStackPosition = { x: "540", y: "56" };
 const compactBlocklyQuery = "(max-width: 640px)";
+let keyboardNavigationRegistered = false;
+
+class NavigationDeferringToolbox extends Blockly.Toolbox {
+  protected override onKeyDown_(_event: KeyboardEvent) {
+    // KeyboardNavigation owns toolbox keystrokes while navigation mode is active.
+  }
+}
+
+function registerKeyboardNavigation() {
+  if (keyboardNavigationRegistered) return;
+  KeyboardNavigation.registerKeyboardNavigationStyles();
+  KeyboardNavigation.registerFlyoutCursor();
+  // keyboard-navigation 3.0.5's static helper recursively calls itself. This
+  // is the equivalent documented toolbox registration without that bug.
+  Blockly.registry.register(
+    Blockly.registry.Type.TOOLBOX,
+    Blockly.registry.DEFAULT,
+    NavigationDeferringToolbox,
+    true
+  );
+  keyboardNavigationRegistered = true;
+}
 
 function compactBlocklyViewport() {
   return typeof window !== "undefined" && window.matchMedia(compactBlocklyQuery).matches;
@@ -86,7 +120,7 @@ function ensureVisibleTopBlock(dom: Element) {
   return updated;
 }
 
-function sanitizeBlocklyXml(rawXml: string) {
+export function sanitizeBlocklyXml(rawXml: string) {
   const trimmed = rawXml.trim();
   if (!trimmed) {
     return {
@@ -138,6 +172,51 @@ function sanitizeBlocklyXml(rawXml: string) {
   };
 }
 
+type BlocklyWorkspaceSyncResult =
+  | { status: "guarded" | "unchanged" }
+  | ({ status: "persisted" } & BlocklyWorkspaceSnapshot)
+  | { status: "serialize-error" | "persist-error"; error: unknown };
+
+type PersistBlocklyWorkspaceStateOptions = {
+  workspace: Blockly.WorkspaceSvg;
+  components: ComponentInstance[];
+  previousXml: string;
+  mounted: boolean;
+  loading: boolean;
+  explicitRecovery?: boolean;
+  onChange: (program: ProgramStep[], blocksXml: string) => void;
+};
+
+/** Persists deliberate recovery while keeping normal programmatic-load events guarded. */
+export function persistBlocklyWorkspaceState({
+  workspace,
+  components,
+  previousXml,
+  mounted,
+  loading,
+  explicitRecovery = false,
+  onChange
+}: PersistBlocklyWorkspaceStateOptions): BlocklyWorkspaceSyncResult {
+  if (!mounted || (loading && !explicitRecovery)) return { status: "guarded" };
+
+  let blocksXml: string;
+  let nextProgram: ProgramStep[];
+  try {
+    blocksXml = Blockly.Xml.domToText(Blockly.Xml.workspaceToDom(workspace));
+    if (!explicitRecovery && blocksXml === previousXml) return { status: "unchanged" };
+    nextProgram = workspaceToProgram(workspace, components);
+  } catch (error) {
+    return { status: "serialize-error", error };
+  }
+
+  try {
+    onChange(nextProgram, blocksXml);
+  } catch (error) {
+    return { status: "persist-error", error };
+  }
+  return { status: "persisted", blocksXml, program: nextProgram };
+}
+
 function blocklyThemeFor(themePreference: ThemePreference) {
   return themePreference === "dark" ? darkBlocklyTheme : lightBlocklyTheme;
 }
@@ -148,13 +227,7 @@ function safeToolboxDefinition(): Blockly.utils.toolbox.ToolboxDefinition {
       ...category,
       contents: category.contents.filter((entry) => entry.kind !== "block" || Boolean(Blockly.Blocks[entry.type]))
     }))
-    .filter((category) => category.contents.length > 0)
-    .map((category) => ({
-      kind: "category",
-      name: category.name,
-      colour: category.colour,
-      contents: category.contents
-    }));
+    .filter((category) => category.contents.length > 0);
 
   if (filteredCategories.length === 0) {
     return {
@@ -176,14 +249,27 @@ function safeToolboxDefinition(): Blockly.utils.toolbox.ToolboxDefinition {
   } as Blockly.utils.toolbox.ToolboxDefinition;
 }
 
-export default function BlocklyWorkspace({ components, componentDefinitions, xml, reloadKey, themePreference, onChange }: Props) {
+export function appendProgramBlock(workspace: Blockly.Workspace, type: string) {
+  const tail = workspace.getTopBlocks(true).at(-1)?.lastConnectionInStack(false);
+  Blockly.Events.setGroup(true);
+  try {
+    const block = Blockly.serialization.blocks.append({ type, x: 32, y: 32 }, workspace, { recordUndo: true });
+    if (tail && block.previousConnection) tail.connect(block.previousConnection);
+    return block;
+  } finally {
+    Blockly.Events.setGroup(false);
+  }
+}
+
+export default function BlocklyWorkspace({ ref, components, componentDefinitions, xml, reloadKey, themePreference, onChange }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const workspaceRef = useRef<Blockly.WorkspaceSvg | null>(null);
+  const keyboardNavigationRef = useRef<KeyboardNavigation | null>(null);
   const loadingRef = useRef(false);
   const syncFrameRef = useRef<number | null>(null);
   const resizeFrameRef = useRef<number | null>(null);
   const onChangeRef = useRef(onChange);
-  const lastWorkspaceXml = useRef<string>("");
+  const lastWorkspaceState = useRef<BlocklyWorkspaceSnapshot | undefined>(undefined);
   const lastLoadedXml = useRef<string>("");
   const lastReloadKey = useRef<string>("");
   const initialThemePreferenceRef = useRef(themePreference);
@@ -215,27 +301,59 @@ export default function BlocklyWorkspace({ components, componentDefinitions, xml
     };
   }, []);
 
-  const syncProjectFromWorkspace = useCallback((workspace: Blockly.WorkspaceSvg) => {
-    if (!mountedRef.current || loadingRef.current) return;
-    try {
-      const dom = Blockly.Xml.workspaceToDom(workspace);
-      const blocksXml = Blockly.Xml.domToText(dom);
-      if (blocksXml === lastWorkspaceXml.current) return;
-      const nextProgram = workspaceToProgram(workspace, componentsRef.current);
-      lastWorkspaceXml.current = blocksXml;
+  const syncProjectFromWorkspace = useCallback((workspace: Blockly.WorkspaceSvg, explicitRecovery = false) => {
+    const result = persistBlocklyWorkspaceState({
+      workspace,
+      components: componentsRef.current,
+      previousXml: lastWorkspaceState.current?.blocksXml ?? "",
+      mounted: mountedRef.current,
+      loading: loadingRef.current,
+      explicitRecovery,
+      onChange: onChangeRef.current
+    });
+
+    if (result.status === "persisted") {
+      const { program, blocksXml } = result;
+      const snapshot = { program, blocksXml };
+      lastWorkspaceState.current = snapshot;
       lastLoadedXml.current = blocksXml;
-      try {
-        onChangeRef.current(nextProgram, blocksXml);
-        setWorkspaceError(null);
-      } catch (error) {
-        console.error("Unable to sync blocks with project state.", error);
-        setWorkspaceError("Blockly sync was interrupted and this project edit is being preserved.");
-      }
-    } catch (error) {
-      console.error("Unable to sync workspace changes", error);
+      setWorkspaceError(null);
+      return snapshot;
+    }
+    if (result.status === "unchanged") return lastWorkspaceState.current;
+    if (result.status === "persist-error") {
+      console.error("Unable to sync blocks with project state.", result.error);
+      setWorkspaceError("Blockly sync was interrupted and this project edit is being preserved.");
+      return null;
+    }
+    if (result.status === "serialize-error") {
+      console.error("Unable to sync workspace changes", result.error);
       setWorkspaceError("Blockly sync failed for this change. Try Recover blocks to keep going.");
+      return null;
     }
   }, []);
+
+  useImperativeHandle(ref, () => ({
+    focusEditor() {
+      const workspace = workspaceRef.current;
+      if (!workspace) return false;
+      const focusManager = Blockly.getFocusManager();
+      const firstBlock = workspace.getTopBlocks(true)[0];
+      Blockly.keyboardNavigationController.setIsActive(true);
+      if (firstBlock instanceof Blockly.BlockSvg) focusManager.focusNode(firstBlock);
+      else focusManager.focusTree(workspace);
+      return true;
+    },
+    syncPendingEdits() {
+      const workspace = workspaceRef.current;
+      if (!workspace || lastReloadKey.current !== reloadKey) return;
+      if (syncFrameRef.current !== null) {
+        window.cancelAnimationFrame(syncFrameRef.current);
+        syncFrameRef.current = null;
+      }
+      return syncProjectFromWorkspace(workspace);
+    },
+  }), [reloadKey, syncProjectFromWorkspace]);
 
   const scheduleSync = useCallback(
     (workspace: Blockly.WorkspaceSvg) => {
@@ -258,8 +376,8 @@ export default function BlocklyWorkspace({ components, componentDefinitions, xml
     loadingRef.current = true;
     try {
       workspace.clear();
-      lastWorkspaceXml.current = "";
-      syncProjectFromWorkspace(workspace);
+      lastWorkspaceState.current = undefined;
+      syncProjectFromWorkspace(workspace, true);
       setWorkspaceError(null);
     } finally {
       loadingRef.current = false;
@@ -305,18 +423,15 @@ export default function BlocklyWorkspace({ components, componentDefinitions, xml
     [syncWorkspaceRender]
   );
 
-  const toggleToolbox = useCallback(() => {
+  const [announcement, setAnnouncement] = useState("");
+  const addBlock = (type: string, label: string) => {
     const workspace = workspaceRef.current;
-    setToolboxOpen((current) => {
-      const next = !current;
-      workspace?.getToolbox()?.setVisible(next);
-      if (workspace) {
-        scheduleWorkspaceResize(workspace);
-        if (!next) focusLoadedStack(workspace);
-      }
-      return next;
-    });
-  }, [focusLoadedStack, scheduleWorkspaceResize]);
+    if (!workspace) return;
+    const block = appendProgramBlock(workspace, type);
+    syncProjectFromWorkspace(workspace);
+    workspace.centerOnBlock(block.id, true);
+    setAnnouncement(`Added ${label}. Program now contains ${workspace.getAllBlocks(false).length} blocks.`);
+  };
 
   useEffect(() => {
     setBlocklyComponentProvider(() => componentsRef.current);
@@ -326,7 +441,7 @@ export default function BlocklyWorkspace({ components, componentDefinitions, xml
       workspaceRef.current.dispose();
       workspaceRef.current = null;
     }
-    lastWorkspaceXml.current = "";
+    lastWorkspaceState.current = undefined;
     lastLoadedXml.current = "";
     lastReloadKey.current = "";
 
@@ -336,8 +451,10 @@ export default function BlocklyWorkspace({ components, componentDefinitions, xml
     const initialToolboxOpen = !compactWorkspace;
     setToolboxOpen(initialToolboxOpen);
     try {
+      registerKeyboardNavigation();
       const workspace = Blockly.inject(containerRef.current, {
         toolbox: safeToolboxDefinition(),
+        media: new URL(`${import.meta.env.BASE_URL}blockly-media/`, document.baseURI).href,
         trashcan: true,
         scrollbars: true,
         theme: blocklyThemeFor(initialThemePreferenceRef.current),
@@ -347,9 +464,11 @@ export default function BlocklyWorkspace({ components, componentDefinitions, xml
           colour: initialThemePreferenceRef.current === "dark" ? "#335875" : "#cddfe9",
           snap: false
         },
+        move: { scrollbars: true, drag: true, wheel: true },
         zoom: {
-          controls: true,
-          wheel: true,
+          controls: false,
+          wheel: false,
+          pinch: true,
           startScale: compactWorkspace ? 0.7 : 0.92,
           maxScale: 1.6,
           minScale: 0.45
@@ -358,6 +477,9 @@ export default function BlocklyWorkspace({ components, componentDefinitions, xml
       });
 
       workspaceRef.current = workspace;
+      workspace.getSvgGroup().setAttribute("aria-label", "Arduino blocks workspace");
+      const keyboardNavigation = new KeyboardNavigation(workspace);
+      keyboardNavigationRef.current = keyboardNavigation;
       workspace.getToolbox()?.setVisible(initialToolboxOpen);
       const listener = (event: Blockly.Events.Abstract) => {
         if (loadingRef.current || event.isUiEvent) return;
@@ -395,13 +517,15 @@ export default function BlocklyWorkspace({ components, componentDefinitions, xml
         window.removeEventListener("resize", resizeListener);
         compactMedia.removeEventListener("change", compactLayoutListener);
         resizeObserver?.disconnect();
+        keyboardNavigation.dispose();
+        keyboardNavigationRef.current = null;
         if (resizeFrameRef.current !== null) {
           window.cancelAnimationFrame(resizeFrameRef.current);
           resizeFrameRef.current = null;
         }
         workspace.dispose();
         workspaceRef.current = null;
-        lastWorkspaceXml.current = "";
+        lastWorkspaceState.current = undefined;
         lastLoadedXml.current = "";
         lastReloadKey.current = "";
       };
@@ -437,12 +561,12 @@ export default function BlocklyWorkspace({ components, componentDefinitions, xml
       }
 
       const dom = Blockly.utils.xml.textToDom(prepared.xml);
-      lastWorkspaceXml.current = "";
+      lastWorkspaceState.current = undefined;
       lastLoadedXml.current = prepared.xml;
       lastReloadKey.current = reloadKey;
       Blockly.Xml.clearWorkspaceAndLoadFromXml(dom, workspace);
-      syncProjectFromWorkspace(workspace);
       if (prepared.warnings.length > 0) {
+        syncProjectFromWorkspace(workspace, true);
         setWorkspaceError(prepared.warnings.join(" "));
       } else {
         setWorkspaceError(null);
@@ -457,7 +581,7 @@ export default function BlocklyWorkspace({ components, componentDefinitions, xml
       workspace.clear();
       lastLoadedXml.current = emptyBlocklyXml;
       lastReloadKey.current = reloadKey;
-      syncProjectFromWorkspace(workspace);
+      syncProjectFromWorkspace(workspace, true);
       syncWorkspaceRender(workspace);
       scheduleWorkspaceResize(workspace);
       setWorkspaceError("Loaded an older/invalid blocks XML. Your project was restored as an empty canvas.");
@@ -484,14 +608,12 @@ export default function BlocklyWorkspace({ components, componentDefinitions, xml
     if (!workspace) return;
     workspace.getToolbox()?.setVisible(toolboxOpen);
     scheduleWorkspaceResize(workspace);
-    if (!toolboxOpen) focusLoadedStack(workspace);
-  }, [focusLoadedStack, scheduleWorkspaceResize, themePreference, toolboxOpen]);
+  }, [scheduleWorkspaceResize, themePreference, toolboxOpen]);
 
   return (
     <div className="block-studio">
       <div className="block-studio-header">
         <div>
-          <span>Blocks</span>
           <strong>Arduino canvas</strong>
         </div>
         <div className="block-studio-pills" aria-label="Block editor status">
@@ -500,22 +622,39 @@ export default function BlocklyWorkspace({ components, componentDefinitions, xml
             type="button"
             aria-controls="blockly-editor-canvas"
             aria-expanded={toolboxOpen}
-            onClick={toggleToolbox}
+            aria-label={toolboxOpen ? "Hide block menu" : "Show block menu"}
+            title={toolboxOpen ? "Hide block menu" : "Show block menu"}
+            onClick={() => setToolboxOpen(!toolboxOpen)}
           >
             {toolboxOpen ? <PanelLeftClose size={17} aria-hidden="true" /> : <PanelLeftOpen size={17} aria-hidden="true" />}
-            {toolboxOpen ? "Hide block menu" : "Add blocks"}
+
           </button>
           {workspaceError ? <span className="block-studio-warning">{workspaceError}</span> : null}
-          <span>{components.length} part{components.length === 1 ? "" : "s"}</span>
-          <span>{componentDefinitions.length} catalog items</span>
+          <BlockFinder onAdd={addBlock} />
           {workspaceError ? (
             <button className="mini-action" onClick={clearWorkspace} title="Clear the Blockly workspace and continue">
               Recover blocks
             </button>
           ) : null}
+          <button
+            className="mini-action"
+            type="button"
+            onClick={() => keyboardNavigationRef.current?.toggleShortcutDialog()}
+            title="Show Blockly keyboard shortcuts"
+            aria-label="Keyboard help"
+          >
+            <Keyboard size={18} aria-hidden="true" />
+          </button>
         </div>
       </div>
       <div className="block-studio-canvas">
+        <div id="shortcuts" />
+        <div className="editor-view-controls" role="group" aria-label="Canvas view">
+          <button type="button" title="Zoom out" aria-label="Zoom out" onClick={() => workspaceRef.current?.zoomCenter(-1)}><Minus size={17} /></button>
+          <button type="button" title="Zoom in" aria-label="Zoom in" onClick={() => workspaceRef.current?.zoomCenter(1)}><Plus size={17} /></button>
+          <button type="button" title="Fit all blocks" aria-label="Fit all blocks" onClick={() => workspaceRef.current?.zoomToFit()}><Maximize size={16} /></button>
+        </div>
+        <div className="editor-sr-status" role="status">{announcement}</div>
         <div className="blockly-host" id="blockly-editor-canvas" ref={containerRef} />
       </div>
     </div>

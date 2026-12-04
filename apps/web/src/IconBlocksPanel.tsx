@@ -13,7 +13,7 @@ import {
   Trash2,
   Zap
 } from "lucide-react";
-import type { CSSProperties } from "react";
+import { useId, useState, type CSSProperties } from "react";
 import type { ComponentDefinition, ProgramStep, ProjectDocument } from "@abl/block-schema";
 import { createIconBlockActions, createIconBlockCards, type IconBlockTone } from "./iconBlocks";
 
@@ -42,6 +42,55 @@ function move<T>(items: T[], from: number, to: number): T[] {
   if (item === undefined) return items;
   next.splice(to, 0, item);
   return next;
+}
+
+function WaitDuration({ duration, position, onChange }: { duration: number; position: number; onChange: (ms: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [invalid, setInvalid] = useState(false);
+  const errorId = useId();
+
+  function commit(input: HTMLInputElement) {
+    setDraft(null);
+    setInvalid(false);
+    if (input.validity.valid && input.valueAsNumber !== duration) onChange(input.valueAsNumber);
+  }
+
+  return (
+    <>
+      <label className="icon-wait-field">
+        <span className="visually-hidden">Wait duration in milliseconds, block {position}</span>
+        <input
+          type="number"
+          inputMode="numeric"
+          min={0}
+          max={60_000}
+          step={1}
+          required
+          aria-invalid={invalid || undefined}
+          aria-describedby={invalid ? errorId : undefined}
+          value={draft ?? String(duration)}
+          onChange={(event) => {
+            setDraft(event.currentTarget.value);
+            if (event.currentTarget.validity.valid) setInvalid(false);
+          }}
+          onBlur={(event) => commit(event.currentTarget)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              setDraft(null);
+              setInvalid(false);
+            } else if (event.key === "Enter") {
+              event.preventDefault();
+              if (event.currentTarget.validity.valid) commit(event.currentTarget);
+              else setInvalid(true);
+            }
+          }}
+        />
+        <span aria-hidden="true">ms</span>
+      </label>
+      {invalid && <span id={errorId} className="icon-wait-error" role="alert">Enter a whole number from 0 to 60,000 ms.</span>}
+    </>
+  );
 }
 
 export default function IconBlocksPanel({ project, componentDefinitions, onProgramChange, onOpenWire, onTestProject, onOpenCode }: Props) {
@@ -105,31 +154,42 @@ export default function IconBlocksPanel({ project, componentDefinitions, onProgr
             {cards.length === 0 ? (
               <div className="empty-row">No icon blocks yet.</div>
             ) : (
-              cards.map((card, index) => (
-                <div className={`icon-step ${card.tone}`} key={card.id}>
-                  <em>{index + 1}</em>
-                  <span className="icon-step-symbol">{toneIcon(card.tone)}</span>
-                  <span className="icon-step-copy">
-                    <strong>{card.title}</strong>
-                    {card.detail}
-                  </span>
-                  <span className="icon-step-actions">
-                    <button title="Move up" disabled={index === 0} onClick={() => onProgramChange(move(project.program, index, index - 1))}>
-                      <ArrowUp size={14} />
-                    </button>
-                    <button
-                      title="Move down"
-                      disabled={index === project.program.length - 1}
-                      onClick={() => onProgramChange(move(project.program, index, index + 1))}
-                    >
-                      <ArrowDown size={14} />
-                    </button>
-                    <button title="Remove icon block" onClick={() => removeStep(index)}>
-                      <Trash2 size={14} />
-                    </button>
-                  </span>
-                </div>
-              ))
+              cards.map((card, index) => {
+                const step = project.program[index];
+                return (
+                  <div className={`icon-step ${card.tone}`} key={card.id}>
+                    <em>{index + 1}</em>
+                    <span className="icon-step-symbol">{toneIcon(card.tone)}</span>
+                    <span className="icon-step-copy">
+                      <strong>{card.title}</strong>
+                      {step?.kind === "delay" ? (
+                        <WaitDuration
+                          duration={step.ms}
+                          position={index + 1}
+                          onChange={(ms) => onProgramChange(project.program.map((entry, position) =>
+                            position === index ? { ...step, ms } : entry
+                          ))}
+                        />
+                      ) : card.detail}
+                    </span>
+                    <span className="icon-step-actions">
+                      <button title="Move up" disabled={index === 0} onClick={() => onProgramChange(move(project.program, index, index - 1))}>
+                        <ArrowUp size={14} />
+                      </button>
+                      <button
+                        title="Move down"
+                        disabled={index === project.program.length - 1}
+                        onClick={() => onProgramChange(move(project.program, index, index + 1))}
+                      >
+                        <ArrowDown size={14} />
+                      </button>
+                      <button title="Remove icon block" onClick={() => removeStep(index)}>
+                        <Trash2 size={14} />
+                      </button>
+                    </span>
+                  </div>
+                );
+              })
             )}
           </div>
         </section>

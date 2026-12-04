@@ -19,27 +19,40 @@ remaining limits; it is not a WCAG conformance claim.
   terminals, wires, reconnect actions, undo, and redo are keyboard operable.
   A polite atomic live region announces movement coordinates, wire connection
   and reconnection results, and history actions.
+- The Blockly canvas installs Blockly's keyboard-navigation plugin, exposes a
+  labelled focus target, supports keyboard traversal of the toolbox, flyout,
+  blocks, connections, and fields, and provides an in-product **Keyboard help**
+  dialog for the active shortcuts.
+- In **Build → Icon blocks**, the First Blink Wait blocks have separately named
+  numeric fields. Enter or Tab saves a valid duration and Escape restores the
+  current value. Students can edit both waits without entering the SVG canvas.
+- The generated-code viewer exposes its selected language and read-only text to
+  assistive technology. Tab enters the viewer and continues to the next control.
+- In First Blink, the Test status includes the D13 LED reading after Step or
+  Pause. During Run, the board monitor shows the changing value and the live
+  status reports that the simulator is running.
 - Focus indicators, statuses, controls, terminals, and wires have explicit
   `prefers-contrast: more` and Windows forced-colors treatments. Status text and
   borders remain available when application colors are replaced by system
   colors.
 - Reduced-motion preferences shorten animation and transition effects.
 
-## Explicit Blockly limitation
+## Explicit Blockly screen-reader limitation
 
-The bundled upstream Blockly workspace is a visual SVG editor. Arduino Blocks
-Lab does **not** claim that Blockly block creation, rearrangement, or field
-editing is fully screen-reader-editable. The rest of the page remains
-keyboard-operable, but full nonvisual block editing needs a supported upstream
-interaction model or a separate accessible structured editor. Until one of
-those paths is implemented and tested with assistive technology, this remains
-an external-library limitation and a release disclosure.
+The bundled upstream Blockly workspace is still a visual SVG editor. The
+keyboard-navigation plugin makes block creation and manipulation available
+without a pointer, but Arduino Blocks Lab does **not** claim that the complete
+Blockly authoring flow is understandable or efficient with a screen reader.
+Full nonvisual block editing still needs upstream assistive-technology support
+or a separate accessible structured editor, followed by real VoiceOver and
+NVDA testing. This remains an external-library limitation and release
+disclosure rather than being presented as WCAG conformance.
 
 ## Verification
 
 Automated tests cover dialog semantics and focus behavior, tab keyboard
-navigation, circuit live announcements, and the high-contrast stylesheet
-contract. Release accessibility checks should also include manual keyboard-only
-use, browser zoom, Windows High Contrast, macOS Increase Contrast, VoiceOver,
-and NVDA. Those manual checks must be reported as performed or pending rather
-than inferred from automated tests.
+navigation, Blockly plugin setup and recovery, circuit live announcements, and
+the high-contrast stylesheet contract. Release accessibility checks should
+also include manual keyboard-only use, browser zoom, Windows High Contrast,
+macOS Increase Contrast, VoiceOver, and NVDA. Those manual checks must be
+reported as performed or pending rather than inferred from automated tests.

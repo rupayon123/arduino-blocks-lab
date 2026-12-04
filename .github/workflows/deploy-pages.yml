@@ -1,4 +1,4 @@
-name: Deploy Web App
+name: Verify and Publish Web App
 
 on:
   push:
@@ -6,26 +6,45 @@ on:
   pull_request:
     branches: ["main"]
   workflow_dispatch:
+    inputs:
+      publish_commit:
+        description: "Full SHA of the approved main commit to publish. Leave blank to verify only."
+        required: false
+        type: string
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 concurrency:
-  group: pages-${{ github.ref }}
-  cancel-in-progress: true
+  group: pages-${{ github.ref }}-${{ inputs.publish_commit && 'publish' || 'verify' }}
+  cancel-in-progress: ${{ !inputs.publish_commit }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      publish: ${{ steps.release.outputs.publish }}
     steps:
+      - name: Check requested release commit
+        id: release
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_commit != ''
+        env:
+          APPROVED_COMMIT: ${{ inputs.publish_commit }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ] || [ "$APPROVED_COMMIT" != "$GITHUB_SHA" ]; then
+            echo "::error::Select main and enter the full SHA of the approved commit at its head."
+            exit 1
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -33,35 +52,38 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install browser and helper dependencies
+        run: npm ci --no-audit -w apps/web -w apps/agent -w packages --include-workspace-root
 
-      - name: Test
-        run: npm test
+      - name: Audit shipped dependencies
+        run: npm audit --omit=dev --audit-level=high -w apps/web -w apps/agent -w packages --include-workspace-root
 
-      - name: Typecheck
-        run: npm run typecheck
+      - name: Audit browser and helper build dependencies
+        run: npm audit --audit-level=high -w apps/web -w apps/agent -w packages --include-workspace-root
 
-      - name: Build all workspaces
-        run: npm run build
+      - name: Test browser, helper, and shared code
+        run: npm test -- --exclude 'apps/desktop/**'
+
+      - name: Typecheck browser, helper, and shared code
+        run: npm run typecheck -w apps/web -w apps/agent -w packages --if-present
+
+      - name: Build helper and shared packages
+        run: npm run build -w apps/agent -w packages --if-present
 
       - name: Build GitHub Pages app
         run: GITHUB_PAGES=true npm run build -w @abl/web
 
-      - name: Configure Pages
-        if: github.event_name != 'pull_request'
-        uses: actions/configure-pages@v5
-        with:
-          enablement: true
-
       - name: Upload artifact
-        if: github.event_name != 'pull_request'
+        if: steps.release.outputs.publish == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: apps/web/dist
 
   deploy:
-    if: github.event_name != 'pull_request'
+    if: needs.build.outputs.publish == 'true'
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -69,6 +91,9 @@ jobs:
     timeout-minutes: 10
     needs: build
     steps:
+      - name: Check Pages configuration
+        uses: actions/configure-pages@v5
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

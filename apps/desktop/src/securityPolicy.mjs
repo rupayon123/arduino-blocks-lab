@@ -26,14 +26,14 @@ function contentSecurityPolicy(agentHttpOrigin, agentWebSocketOrigin) {
     "font-src 'self' data:",
     "media-src 'self' blob:",
     "worker-src 'self' blob:",
-    `connect-src 'self' ${agentHttpOrigin} ${agentWebSocketOrigin} https:`
+    `connect-src 'self' ${[agentHttpOrigin, agentWebSocketOrigin, "https:"].filter(Boolean).join(" ")}`
   ].join("; ");
 }
 
-export function createDesktopSecurityPolicy(agentPort = DEFAULT_AGENT_PORT) {
+export function createDesktopSecurityPolicy(agentPort = DEFAULT_AGENT_PORT, { helperEnabled = true } = {}) {
   assertAgentPort(agentPort);
-  const agentHttpOrigin = `http://127.0.0.1:${agentPort}`;
-  const agentWebSocketOrigin = `ws://127.0.0.1:${agentPort}`;
+  const agentHttpOrigin = helperEnabled ? `http://127.0.0.1:${agentPort}` : undefined;
+  const agentWebSocketOrigin = helperEnabled ? `ws://127.0.0.1:${agentPort}` : undefined;
   const entry = new URL(APP_ENTRY_URL);
   entry.searchParams.set("agentPort", String(agentPort));
   const policy = contentSecurityPolicy(agentHttpOrigin, agentWebSocketOrigin);

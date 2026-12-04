@@ -1,9 +1,11 @@
 import type { PinValue, ProjectDocument } from "@abl/block-schema";
-import type { FirmwarePinMode } from "@abl/avr-simulator";
+import type { DhtResponseFrame, FirmwareAdcReading, FirmwarePinMode, FirmwareTwiEvent, HcSr04Measurement, PendingButtonPulse, UnoFirmwareSnapshot } from "@abl/avr-simulator";
 import type { CircuitRuntimeSnapshot } from "../circuitRuntime";
 import type { FirmwareArtifact } from "../compilerAdapter";
+import type { DividerAdjustment, DividerReading } from "../electricalSafety";
 
 export const FIRMWARE_SIMULATION_PROTOCOL_VERSION = 1 as const;
+export const DEFAULT_FIRMWARE_STEP_US = 1_000;
 
 export type FirmwareSimulationIsolation = "worker" | "main-thread";
 
@@ -30,6 +32,26 @@ export type FirmwareSimulationPinTransition = {
   atUs: number;
   value: boolean;
 };
+
+export const FIRMWARE_EDGE_SEARCH_LIMIT_US = 4_000_000;
+export const FIRMWARE_ADC_SEARCH_LIMIT_US = FIRMWARE_EDGE_SEARCH_LIMIT_US;
+export const FIRMWARE_SERIAL_SEARCH_LIMIT_US = FIRMWARE_EDGE_SEARCH_LIMIT_US;
+export const FIRMWARE_BUTTON_PULSE_LEAD_US = 50_000;
+
+export type FirmwareEdgeCondition = Pick<FirmwareSimulationPinTransition, "pin" | "value">;
+export type FirmwareEdgeRunStatus = FirmwareEdgeCondition & (
+  { status: "waiting" | "timeout" } | { status: "matched"; atUs: number }
+);
+export type FirmwareDividerAdjustment = DividerAdjustment;
+export type FirmwareDividerSnapshot = DividerReading;
+
+export type FirmwareAdcCondition = { pin: string; value: number };
+export type FirmwareAdcRunStatus = FirmwareAdcCondition & (
+  { status: "waiting" | "timeout" } | { status: "matched"; atUs: number }
+);
+export type FirmwareSerialRunStatus = { text: string } & (
+  { status: "waiting" | "timeout" } | { status: "matched"; atUs: number; cycle: number }
+);
 
 export type FirmwareSimulationCapabilityReport = {
   protocolVersion: typeof FIRMWARE_SIMULATION_PROTOCOL_VERSION;
@@ -62,13 +84,40 @@ export type FirmwareSimulationCapabilityReport = {
   limitations: readonly string[];
 };
 
+export type ServoCommandChange = {
+  pin: string;
+  cycle: number;
+  atUs: number;
+  angle: number;
+  pulseWidthUs: number;
+};
+
+export type ServoCommandHistory = { changes: readonly ServoCommandChange[]; truncated: boolean };
+
 export type FirmwareCircuitRuntimeSnapshot = CircuitRuntimeSnapshot & {
   cycles: number;
   virtualTimeUs: number;
   pinModes: Record<string, FirmwarePinMode>;
+  adcReadings?: FirmwareAdcReading[];
+  voltageDividers?: FirmwareDividerSnapshot[];
+  adcChanges?: UnoFirmwareSnapshot["adcChanges"];
   serialEvents: FirmwareSimulationSerialEvent[];
   pinTransitions: FirmwareSimulationPinTransition[];
+  truncatedPinHistories?: string[];
+  edgeRun?: FirmwareEdgeRunStatus;
+  adcRun?: FirmwareAdcRunStatus;
+  serialRun?: FirmwareSerialRunStatus;
+  buttonPulses?: PendingButtonPulse[];
+  analogSteps?: UnoFirmwareSnapshot["analogSteps"];
+  servoCommandHistory?: Record<string, ServoCommandHistory>;
+  ultrasonicMeasurements?: Record<string, HcSr04Measurement>;
+  ultrasonicEchoSkips?: string[];
+  dhtResponseFrames?: Record<string, DhtResponseFrame>;
+  dhtChecksumFaults?: string[];
+  i2cCapture?: { events: readonly FirmwareTwiEvent[]; droppedEvents: number };
+  lcdAddresses?: Record<string, { configured: number; device: number }>;
   partialSerialLine: string;
+  serialReceiver?: UnoFirmwareSnapshot["serialReceiver"];
   droppedEvents: number;
   capabilities: FirmwareSimulationCapabilityReport;
 };
@@ -76,13 +125,24 @@ export type FirmwareCircuitRuntimeSnapshot = CircuitRuntimeSnapshot & {
 export type FirmwareSimulationCommand =
   | { type: "initialize"; config: PreparedFirmwareSimulationSessionConfig }
   | { type: "run" }
+  | { type: "run-to-edge"; condition: FirmwareEdgeCondition }
+  | { type: "run-to-adc"; condition: FirmwareAdcCondition }
+  | { type: "run-to-serial"; text: string }
+  | { type: "queue-serial-text"; text: string }
   | { type: "pause" }
   | { type: "advance"; durationUs: number }
   | { type: "reset" }
+  | { type: "schedule-button-pulse"; pin: string; durationMs: number }
+  | { type: "schedule-analog-step"; pin: string; value: number; delayMs: number }
+  | { type: "set-divider-resistance"; adjustment: FirmwareDividerAdjustment }
   | { type: "schedule-digital-input"; atUs: number; pin: string; value: boolean }
   | { type: "schedule-analog-input"; atUs: number; pin: string; value: number }
   | { type: "set-ultrasonic-distance"; componentId: string; distanceCm: number }
+  | { type: "set-ultrasonic-echo"; componentId: string; enabled: boolean }
+  | { type: "set-ultrasonic-skip-next-echo"; componentId: string; queued: boolean }
   | { type: "set-dht-reading"; componentId: string; humidity?: number; temperatureC?: number }
+  | { type: "set-dht-checksum-fault"; componentId: string; queued: boolean }
+  | { type: "restart-with-lcd-address"; componentId: string; address: number }
   | { type: "get-snapshot" }
   | { type: "get-capabilities" }
   | { type: "dispose" };

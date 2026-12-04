@@ -29,9 +29,24 @@ export function lessonActionLabel(action: LessonStep["action"] | undefined) {
   if (action === "wire") return "Wire";
   if (action === "code") return "Code";
   if (action === "test") return "Test";
+  if (action === "quick-preview") return "Quick Preview";
+  if (action === "compiled-preview") return "Compiled firmware";
+  if (action === "pin-timing") return "Pin timing";
   if (action === "upload") return "Upload";
   if (action === "reflect") return "Reflect";
   return "Step";
+}
+
+export function simulatorExerciseEngine(action: LessonStep["action"]) {
+  if (action === "quick-preview") return "quick";
+  if (action === "pin-timing" || action === "compiled-preview") return "firmware";
+  return undefined;
+}
+
+export function simulatorExerciseButtonLabel(action: LessonStep["action"], loaded: boolean) {
+  if (action === "quick-preview") return loaded ? "Open Quick Preview in Test" : "Load starter and open Quick Preview";
+  if (action === "compiled-preview") return loaded ? "Open compiled exercise in Test" : "Load starter and preview compiled exercise";
+  return loaded ? "Open timing exercise in Test" : "Load starter and preview timing exercise";
 }
 
 function componentDefinition(instance: ComponentInstance, definitions: Map<string, ComponentDefinition>) {

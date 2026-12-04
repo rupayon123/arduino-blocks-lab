@@ -87,7 +87,8 @@ describe("golden project contracts", () => {
   });
 
   it("gives every golden starter a matching guided lesson", () => {
-    expect(lessons.map((lesson) => lesson.id)).toEqual([
+    const goldenLessons = lessons.filter(({ starterProject }) => goldenProjects.some(({ project }) => project === starterProject));
+    expect(goldenLessons.map((lesson) => lesson.id)).toEqual([
       "lesson-blink",
       "lesson-external-led",
       "lesson-button-led",
@@ -96,7 +97,7 @@ describe("golden project contracts", () => {
       "lesson-weather",
       "lesson-neopixel"
     ]);
-    expect(lessons.map((lesson) => lesson.starterProject.name)).toEqual(
+    expect(goldenLessons.map((lesson) => lesson.starterProject.name)).toEqual(
       goldenProjects.map(({ project }) => project.name)
     );
   });

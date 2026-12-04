@@ -67,6 +67,17 @@ test("desktop security policy binds renderer entry, CSP, requests, and review li
   assert.throws(() => createDesktopSecurityPolicy(80), /agent port/i);
 });
 
+test("an unavailable or rejected helper has no renderer connection or native review target", () => {
+  const policy = createDesktopSecurityPolicy(48123, { helperEnabled: false });
+  assert.equal(policy.appEntryUrl, "abl://app/index.html?agentPort=48123");
+  assert.doesNotMatch(policy.contentSecurityPolicy, /127\.0\.0\.1/);
+  assert.equal(policy.isAllowedRendererRequest("http://127.0.0.1:48123/rpc", "fetch"), false);
+  assert.equal(policy.isAllowedRendererRequest("ws://127.0.0.1:48123/events", "webSocket"), false);
+  assert.equal(policy.isAllowedExternalNavigation("http://127.0.0.1:48123/"), false);
+  assert.equal(policy.isAllowedRendererRequest("abl://app/assets/main.js", "script"), true);
+  assert.equal(policy.isAllowedRendererRequest("https://example.com/pack.json", "xhr"), true);
+});
+
 test("external navigation permits only the local helper review flow and exact project setup guide", () => {
   for (const url of [
     "http://127.0.0.1:47631/",

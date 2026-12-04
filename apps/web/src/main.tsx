@@ -8,6 +8,7 @@ import { OrderedProjectStore, StorageProjectStore } from "./platform/projectStor
 import { registerWokwiElements } from "./wokwiElements";
 import { registerInstallableWebApp } from "./pwa";
 import "./styles.css";
+import "./workshop.css";
 
 const platform = browserPlatform();
 const storageProjectStore = new StorageProjectStore(platform.storage);

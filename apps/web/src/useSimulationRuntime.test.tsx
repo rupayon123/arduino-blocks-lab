@@ -12,6 +12,7 @@ function snapshot(): SimulationSnapshot {
     virtualTimeUs: 1_250_000,
     speed: 1,
     pins: { "13": "HIGH" },
+    pinOutputs: { "13": "HIGH" },
     components: {},
     serial: [],
     pendingInputs: [],
@@ -48,7 +49,7 @@ describe("simulation runtime integration", () => {
     const html = renderToStaticMarkup(<SimulationRuntimeDiagnosticsView diagnostics={diagnostics} />);
     expect(html).toContain("Behavioral IR");
     expect(html).toContain("Worker");
-    expect(html).toContain("1.3 s");
+    expect(html).toContain("1.25 s");
     expect(html).toContain("Compiled firmware");
     expect(html).toContain("Unsupported");
     expect(html).toContain("a1b2c3d4");
@@ -78,7 +79,7 @@ describe("simulation runtime integration", () => {
 
     expect(html).toContain("Compiled AVR");
     expect(html).toContain("Worker");
-    expect(html).toContain("2.0 s");
+    expect(html).toContain("2 s");
     expect(html).toContain("Cached exact HEX");
     expect(html).not.toContain("Behavioral IR");
   });

@@ -8,6 +8,7 @@ import {
 export type FirmwareSimulationTransport = {
   readonly kind: "worker" | "main-thread";
   request: (request: FirmwareSimulationRequest) => Promise<FirmwareSimulationResponse>;
+  onFatalError?: (listener: (error: Error) => void) => () => void;
   dispose: () => void;
 };
 
@@ -50,6 +51,8 @@ export class WorkerFirmwareSimulationTransport implements FirmwareSimulationTran
       reject: (error: Error) => void;
     }
   >();
+  private readonly fatalErrorListeners = new Set<(error: Error) => void>();
+  private fatalError?: Error;
   private disposed = false;
 
   constructor(private readonly worker: FirmwareSimulationWorkerLike) {
@@ -58,6 +61,7 @@ export class WorkerFirmwareSimulationTransport implements FirmwareSimulationTran
   }
 
   request(request: FirmwareSimulationRequest): Promise<FirmwareSimulationResponse> {
+    if (this.fatalError) return Promise.reject(this.fatalError);
     if (this.disposed) return Promise.reject(new Error("Firmware simulation transport has been disposed."));
     if (this.pending.has(request.requestId)) {
       return Promise.reject(new Error(`Duplicate firmware simulation request id ${request.requestId}.`));
@@ -73,13 +77,26 @@ export class WorkerFirmwareSimulationTransport implements FirmwareSimulationTran
     });
   }
 
+  onFatalError(listener: (error: Error) => void): () => void {
+    if (this.fatalError) listener(this.fatalError);
+    else if (!this.disposed) this.fatalErrorListeners.add(listener);
+
+    return () => {
+      this.fatalErrorListeners.delete(listener);
+    };
+  }
+
   dispose(): void {
+    this.fatalErrorListeners.clear();
+    this.close(new Error("Firmware simulation transport was disposed before the request completed."));
+  }
+
+  private close(error: Error): void {
     if (this.disposed) return;
     this.disposed = true;
     this.worker.removeEventListener("message", this.handleMessage);
     this.worker.removeEventListener("error", this.handleError);
     this.worker.terminate();
-    const error = new Error("Firmware simulation transport was disposed before the request completed.");
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
   }
@@ -93,9 +110,13 @@ export class WorkerFirmwareSimulationTransport implements FirmwareSimulationTran
   };
 
   private readonly handleError = (event: ErrorEvent) => {
+    if (this.disposed) return;
     const error = new Error(event.message || "Firmware simulation worker failed.");
-    for (const pending of this.pending.values()) pending.reject(error);
-    this.pending.clear();
+    this.fatalError = error;
+    this.close(error);
+    const listeners = [...this.fatalErrorListeners];
+    this.fatalErrorListeners.clear();
+    for (const listener of listeners) listener(error);
   };
 }
 

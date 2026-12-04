@@ -1,6 +1,9 @@
 import {
   FIRMWARE_SIMULATION_PROTOCOL_VERSION,
   type FirmwareCircuitRuntimeSnapshot,
+  type FirmwareAdcCondition,
+  type FirmwareDividerAdjustment,
+  type FirmwareEdgeCondition,
   type FirmwareSimulationCapabilityReport,
   type FirmwareSimulationCommand,
   type FirmwareSimulationRequest,
@@ -41,6 +44,22 @@ export class FirmwareSimulationClient {
     return this.expectSnapshot(await this.send({ type: "run" }));
   }
 
+  async runToEdge(condition: FirmwareEdgeCondition): Promise<FirmwareCircuitRuntimeSnapshot> {
+    return this.expectSnapshot(await this.send({ type: "run-to-edge", condition }));
+  }
+
+  async runToAdc(condition: FirmwareAdcCondition): Promise<FirmwareCircuitRuntimeSnapshot> {
+    return this.expectSnapshot(await this.send({ type: "run-to-adc", condition }));
+  }
+
+  async queueSerialText(text: string): Promise<FirmwareCircuitRuntimeSnapshot> {
+    return this.expectSnapshot(await this.send({ type: "queue-serial-text", text }));
+  }
+
+  async runToSerial(text: string): Promise<FirmwareCircuitRuntimeSnapshot> {
+    return this.expectSnapshot(await this.send({ type: "run-to-serial", text }));
+  }
+
   async pause(): Promise<FirmwareCircuitRuntimeSnapshot> {
     return this.expectSnapshot(await this.send({ type: "pause" }));
   }
@@ -51,6 +70,18 @@ export class FirmwareSimulationClient {
 
   async reset(): Promise<FirmwareCircuitRuntimeSnapshot> {
     return this.expectSnapshot(await this.send({ type: "reset" }));
+  }
+
+  async scheduleButtonPulse(pin: string, durationMs: number): Promise<FirmwareCircuitRuntimeSnapshot> {
+    return this.expectSnapshot(await this.send({ type: "schedule-button-pulse", pin, durationMs }));
+  }
+
+  async setDividerResistance(adjustment: FirmwareDividerAdjustment): Promise<FirmwareCircuitRuntimeSnapshot> {
+    return this.expectSnapshot(await this.send({ type: "set-divider-resistance", adjustment }));
+  }
+
+  async scheduleAnalogStep(pin: string, value: number, delayMs: number): Promise<FirmwareCircuitRuntimeSnapshot> {
+    return this.expectSnapshot(await this.send({ type: "schedule-analog-step", pin, value, delayMs }));
   }
 
   async scheduleDigitalInput(atUs: number, pin: string, value: boolean): Promise<FirmwareCircuitRuntimeSnapshot> {
@@ -65,6 +96,24 @@ export class FirmwareSimulationClient {
     return this.expectSnapshot(
       await this.send({ type: "set-ultrasonic-distance", componentId, distanceCm })
     );
+  }
+
+  async setUltrasonicEcho(componentId: string, enabled: boolean): Promise<FirmwareCircuitRuntimeSnapshot> {
+    return this.expectSnapshot(
+      await this.send({ type: "set-ultrasonic-echo", componentId, enabled })
+    );
+  }
+
+  async setUltrasonicSkipNextEcho(componentId: string, queued: boolean): Promise<FirmwareCircuitRuntimeSnapshot> {
+    return this.expectSnapshot(await this.send({ type: "set-ultrasonic-skip-next-echo", componentId, queued }));
+  }
+
+  async setDhtChecksumFault(componentId: string, queued: boolean): Promise<FirmwareCircuitRuntimeSnapshot> {
+    return this.expectSnapshot(await this.send({ type: "set-dht-checksum-fault", componentId, queued }));
+  }
+
+  async restartWithLcdAddress(componentId: string, address: number): Promise<FirmwareCircuitRuntimeSnapshot> {
+    return this.expectSnapshot(await this.send({ type: "restart-with-lcd-address", componentId, address }));
   }
 
   async setDhtReading(
@@ -88,14 +137,14 @@ export class FirmwareSimulationClient {
     return result.capabilities;
   }
 
+  onFatalError(listener: (error: Error) => void): () => void {
+    return this.transport.onFatalError?.(listener) ?? (() => undefined);
+  }
+
   async dispose(): Promise<void> {
     if (this.disposed) return;
-    try {
-      await this.send({ type: "dispose" });
-    } finally {
-      this.disposed = true;
-      this.transport.dispose();
-    }
+    this.disposed = true;
+    this.transport.dispose();
   }
 
   private async send(command: FirmwareSimulationCommand): Promise<FirmwareSimulationResult> {

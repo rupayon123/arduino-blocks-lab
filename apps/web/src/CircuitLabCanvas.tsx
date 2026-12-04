@@ -1,3 +1,5 @@
+import { BoardVisual } from "./BoardVisual";
+export { boardVisualTag } from "./BoardVisual";
 import {
   createElement,
   useEffect,
@@ -35,15 +37,12 @@ import type {
   ProjectDocument
 } from "@abl/block-schema";
 import type { CircuitRuntimeSnapshot } from "./circuitRuntime";
+import type { RuntimeBoardInput } from "./boardInputs";
+import { idealUnoRailVoltage, lcdWiringIssue, neoPixelWiringIssue, unoAnalogPin } from "./electricalSafety";
 import WokwiVisual from "./WokwiVisual";
 import { activeLowButtonValue, createWokwiVisualState, isLogicHigh } from "./wokwiVisualModel";
 
-export type RuntimeBoardInput = {
-  pin: string;
-  componentId: string;
-  componentLabel: string;
-  pinName: string;
-};
+type CanvasBoardInput = Pick<RuntimeBoardInput, "pin" | "componentId" | "wiringIssue">;
 
 export type SelectedCircuitWire = {
   netId: string;
@@ -57,7 +56,9 @@ type Props = {
   board?: BoardDefinition;
   definitions: ComponentDefinition[];
   runtimeSnapshot?: CircuitRuntimeSnapshot;
-  runtimeInputPins?: RuntimeBoardInput[];
+  showWirePinReadings?: boolean;
+  modeledVoltagesByNet?: ReadonlyMap<string, number>;
+  runtimeInputPins?: CanvasBoardInput[];
   onSetInput?: (pin: string, value: PinValue) => void;
   onAddComponent?: (definition: ComponentDefinition) => void;
   onMoveComponent?: (instanceId: string, x: number, y: number) => void;
@@ -81,6 +82,7 @@ type ReconnectState = SelectedCircuitWire & { end: "from" | "to" };
 const wirePalette = ["#ef4444", "#111827", "#2563eb", "#16a34a", "#f59e0b", "#8b5cf6"];
 const boardPowerPins = ["5V", "3.3V", "GND"];
 const breadboardHoles = Array.from({ length: 12 }, (_, index) => `a${index + 1}`);
+const wireVoltageFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
 
 function clamp(value: number, minimum: number, maximum: number) {
   return Math.max(minimum, Math.min(maximum, value));
@@ -95,19 +97,23 @@ function runtimePinValue(values: Record<string, PinValue> | undefined, pin: stri
   return values[`D${digital}`] ?? values[digital];
 }
 
+function digitalTerminalName(pin: string): string | undefined {
+  const label = pin.trim().toUpperCase();
+  const digital = /^(?:D)?(\d{1,2})$/u.exec(label)?.[1];
+  return digital !== undefined ? `D${digital}` : /^A\d{1,2}$/u.test(label) ? label : undefined;
+}
+
 function cleanId(value: string) {
   return value.replace(/[^a-z0-9_-]+/giu, "-");
 }
 
-export function boardVisualTag(boardId: string | undefined) {
-  if (boardId === "arduino-uno") return "wokwi-arduino-uno";
-  if (boardId === "arduino-nano") return "wokwi-arduino-nano";
-  if (boardId === "arduino-mega") return "wokwi-arduino-mega";
-  return null;
-}
-
 export function endpointKey(endpoint: CircuitEndpoint): string {
-  if (endpoint.kind === "board-pin") return `board:${endpoint.boardId}:${endpoint.pin}`;
+  if (endpoint.kind === "board-pin") {
+    const pin = endpoint.pin.trim().toUpperCase();
+    const terminal = pin === "3V3" ? "3.3V" : pin === "GROUND" ? "GND"
+      : endpoint.boardId === "arduino-uno" ? unoAnalogPin(pin) ?? pin.replace(/^D(\d+)$/u, "$1") : pin;
+    return `board:${endpoint.boardId}:${terminal}`;
+  }
   if (endpoint.kind === "component-pin") return `component:${endpoint.componentId}:${endpoint.pin}`;
   if (endpoint.kind === "breadboard-hole") return `breadboard:${endpoint.breadboardId}:hole:${endpoint.hole}`;
   if (endpoint.kind === "breadboard-rail") return `breadboard:${endpoint.breadboardId}:rail:${endpoint.rail}:${endpoint.segment ?? "all"}`;
@@ -189,25 +195,6 @@ function ResistorVisual() {
   });
 }
 
-function BoardVisual({ boardId, led13 }: { boardId: string | undefined; led13: boolean }) {
-  const tag = boardVisualTag(boardId);
-  const ref = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (ref.current) Object.assign(ref.current, { led13, ledPower: true });
-  }, [led13]);
-
-  if (!tag) {
-    return (
-      <div className="circuit-board-fallback" role="img" aria-label="Board visual unavailable">
-        <strong>{boardId ?? "Arduino board"}</strong>
-        <small>Pin controls remain available below.</small>
-      </div>
-    );
-  }
-  return createElement(tag, { ref, className: "circuit-board-element", "aria-label": boardId });
-}
-
 function PartVisual({
   instance,
   definition,
@@ -220,7 +207,7 @@ function PartVisual({
   instance: ComponentInstance;
   definition: ComponentDefinition | undefined;
   runtimeState: Record<string, PinValue> | undefined;
-  mappedInput: RuntimeBoardInput | undefined;
+  mappedInput: CanvasBoardInput | undefined;
   inputValue: PinValue | undefined;
   onSetInput?: (pin: string, value: PinValue) => void;
   showSuggestedResistor: boolean;
@@ -242,8 +229,12 @@ function PartVisual({
       <WokwiVisual
         label={instance.label}
         visual={visual}
-        onButtonChange={mappedInput && onSetInput ? (pressed) => onSetInput(mappedInput.pin, activeLowButtonValue(pressed)) : undefined}
-        onPotentiometerChange={mappedInput && onSetInput ? (value) => onSetInput(mappedInput.pin, value) : undefined}
+        onButtonChange={mappedInput && !mappedInput.wiringIssue && onSetInput
+          ? (pressed) => onSetInput(mappedInput.pin, activeLowButtonValue(pressed))
+          : undefined}
+        onPotentiometerChange={mappedInput && !mappedInput.wiringIssue && onSetInput
+          ? (value) => onSetInput(mappedInput.pin, value)
+          : undefined}
       />
       {visual.kind === "led" && showSuggestedResistor ? (
         <span className="component-resistor-visual">
@@ -260,6 +251,8 @@ export default function CircuitLabCanvas({
   board,
   definitions,
   runtimeSnapshot,
+  showWirePinReadings,
+  modeledVoltagesByNet,
   runtimeInputPins = [],
   onSetInput,
   onAddComponent,
@@ -516,10 +509,24 @@ export default function CircuitLabCanvas({
       const toEndpoint = endpointById.get(wire.toEndpointId);
       const from = fromEndpoint ? terminalPoints[endpointKey(fromEndpoint)] : undefined;
       const to = toEndpoint ? terminalPoints[endpointKey(toEndpoint)] : undefined;
-      if (!from || !to) return [];
-      return [{ netId: net.id, wire, from, to }];
+      if (!fromEndpoint || !toEndpoint || !from || !to) return [];
+      return [{ netId: net.id, wire, from, to,
+        description: `${endpointName(fromEndpoint)} to ${endpointName(toEndpoint)}` }];
     });
   });
+  const inspectedWire = selectedWire && wireViews.find(
+    ({ netId, wire }) => selectedWire.netId === netId && selectedWire.wireId === wire.id
+  );
+  const inspectedNet = inspectedWire && showWirePinReadings
+    ? project.nets?.find(net => net.id === inspectedWire.netId) : undefined;
+  const digitalTerminals = new Set(inspectedNet?.endpoints.flatMap(endpoint => {
+    if (endpoint.kind !== "board-pin" || endpoint.boardId !== project.boardId) return [];
+    const pin = digitalTerminalName(endpoint.pin);
+    return pin ? [pin] : [];
+  }));
+  const wireVoltage = inspectedNet && project.boardId === "arduino-uno"
+    ? idealUnoRailVoltage(inspectedNet) ?? modeledVoltagesByNet?.get(inspectedNet.id)
+    : undefined;
 
   return (
     <section className="circuit-lab" aria-label="Direct circuit editor">
@@ -560,12 +567,22 @@ export default function CircuitLabCanvas({
             <span className="circuit-part-search"><Search size={14} /><input value={partQuery} onChange={(event) => setPartQuery(event.currentTarget.value)} placeholder="LED, sensor, motor..." /></span>
           </label>
           <div className="circuit-part-list">
-            {visibleDefinitions.map((definition) => (
-              <button type="button" key={definition.id} onClick={() => onAddComponent?.(definition)}>
-                <span><strong>{definition.name}</strong><small>{definition.category}</small></span>
-                <Plus size={15} />
-              </button>
-            ))}
+            {visibleDefinitions.length === 0 ? (
+              <p className="circuit-part-empty" role="status" aria-live="polite" aria-atomic="true">
+                {partQuery.trim() ? (
+                  <>No parts match <strong>“{partQuery.trim()}”</strong>. Try another search.</>
+                ) : (
+                  "No parts are available."
+                )}
+              </p>
+            ) : (
+              visibleDefinitions.map((definition) => (
+                <button type="button" key={definition.id} onClick={() => onAddComponent?.(definition)}>
+                  <span><strong>{definition.name}</strong><small>{definition.category}</small></span>
+                  <Plus size={15} />
+                </button>
+              ))
+            )}
           </div>
         </aside>
 
@@ -584,7 +601,7 @@ export default function CircuitLabCanvas({
             onClick={() => { setSelectedComponentId(null); setSelectedWire(null); }}
           >
             <svg className="direct-wire-layer" viewBox={`0 0 ${surfaceSize.width} ${surfaceSize.height}`} preserveAspectRatio="none" aria-label="Circuit wires">
-              {wireViews.map(({ netId, wire, from, to }) => {
+              {wireViews.map(({ netId, wire, from, to, description }) => {
                 const selected = selectedWire?.netId === netId && selectedWire.wireId === wire.id;
                 const path = wirePath(from, to, wire.controlPoints, surfaceSize.width, surfaceSize.height);
                 return (
@@ -595,6 +612,7 @@ export default function CircuitLabCanvas({
                       d={path}
                       role="button"
                       aria-label={`Select ${wire.color} wire`}
+                      aria-description={description}
                       tabIndex={0}
                       onClick={(event) => { event.stopPropagation(); setSelectedWire({ netId, wireId: wire.id }); setSelectedComponentId(null); }}
                       onKeyDown={(event) => {
@@ -635,6 +653,11 @@ export default function CircuitLabCanvas({
               const position = previewPositions[instance.id] ?? stored;
               const mappedInput = runtimeInputPins.find((entry) => entry.componentId === instance.id);
               const inputValue = mappedInput ? runtimePinValue(runtimeSnapshot?.pinValues, mappedInput.pin) : undefined;
+              const displayDisconnected = instance.componentId === "lcd-1602-i2c" && lcdWiringIssue(project, instance.id);
+              const stripDisconnected = instance.componentId === "neopixel-strip" && neoPixelWiringIssue(project, instance);
+              let partState = runtimeSnapshot?.componentState?.[instance.id];
+              if (displayDisconnected) partState = { lastText: "", backlight: false };
+              if (stripDisconnected) partState = {};
               const selected = selectedComponentId === instance.id;
               const pins = Object.keys(definition?.pinLabels ?? instance.pins).filter((pin) => definition?.boardPinDirections?.[pin] !== "configuration");
               return (
@@ -667,7 +690,7 @@ export default function CircuitLabCanvas({
                     <PartVisual
                       instance={instance}
                       definition={definition}
-                      runtimeState={runtimeSnapshot?.componentState?.[instance.id]}
+                      runtimeState={partState}
                       mappedInput={mappedInput}
                       inputValue={inputValue}
                       onSetInput={onSetInput}
@@ -704,9 +727,23 @@ export default function CircuitLabCanvas({
             <>
               <span>Selected wire</span>
               <strong>Wire inspector</strong>
+              {inspectedWire && <p>{inspectedWire.description}</p>}
+              {wireVoltage !== undefined && <dl aria-label="Modeled voltage">
+                <div><dt>Modeled voltage to GND</dt><dd>{wireVoltageFormat.format(wireVoltage)} V</dd></div>
+              </dl>}
+              {inspectedNet && (digitalTerminals.size ? (
+                <dl aria-label="Digital pin readings">
+                  {[...digitalTerminals].map(pin => {
+                    const value = runtimePinValue(runtimeSnapshot?.pinOutputs, pin) ?? runtimePinValue(runtimeSnapshot?.pinValues, pin);
+                    const level = value === "HIGH" || value === true ? "HIGH"
+                      : value === "LOW" || value === false ? "LOW" : "No digital reading";
+                    return <div key={pin}><dt>{pin}</dt><dd>{level}</dd></div>;
+                  })}
+                </dl>
+              ) : wireVoltage === undefined && <p>No digital board pin shares this wire's connection.</p>)}
               <label className="wire-color-field">
                 <span>Color</span>
-                <input type="color" defaultValue={project.nets?.flatMap((net) => net.wires).find((wire) => wire.id === selectedWire.wireId)?.color ?? wirePalette[2]} onChange={(event) => onUpdateWire?.(selectedWire, { color: event.currentTarget.value })} />
+                <input type="color" value={inspectedWire?.wire.color ?? wirePalette[2]} onChange={(event) => onUpdateWire?.(selectedWire, { color: event.currentTarget.value })} />
               </label>
               <div className="wire-palette" aria-label="Wire colors">
                 {wirePalette.map((color) => <button type="button" key={color} style={{ backgroundColor: color }} aria-label={`Use wire color ${color}`} onClick={() => onUpdateWire?.(selectedWire, { color })} />)}

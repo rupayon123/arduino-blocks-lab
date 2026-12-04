@@ -10,7 +10,8 @@ describe("lesson guide", () => {
 
     expect(guide.minutes).toBe(15);
     expect(guide.concepts).toContain("digital output");
-    expect(guide.materials).toContain("Arduino Uno, Nano, or Mega");
+    expect(guide.materials).toContain("Arduino Blocks Lab");
+    expect(guide.steps.map((step) => step.action)).toContain("quick-preview");
     expect(guide.steps[0]?.title).toBe("Pick the board");
     expect(guide.success[0]).toContain("built-in LED");
   });

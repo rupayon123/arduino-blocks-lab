@@ -33,4 +33,14 @@ describe("high contrast stylesheet contract", () => {
     expect(css).toMatch(/\.new-project-starter-number\s*\{[^}]*background:\s*var\(--action\);[^}]*color:\s*#fff;/u);
     expect(css).not.toMatch(/\.style-(?:icon|code) \.brand-mark\s*\{[^}]*linear-gradient/u);
   });
+
+  it("keeps Blockly keyboard help readable and dismissible on a phone", () => {
+    expect(css).toMatch(
+      /@media \(max-width: 640px\)[\s\S]*#shortcuts \.shortcut-modal\s*\{[^}]*width:\s*calc\(100vw - 32px\);[^}]*max-width:\s*none;/u
+    );
+    expect(css).toMatch(/#shortcuts \.shortcut-combo\s*\{[^}]*flex-wrap:\s*wrap;/u);
+    expect(css).toMatch(
+      /#shortcuts \.shortcut-modal \.close-modal\s*\{[^}]*min-width:\s*44px;[^}]*min-height:\s*44px;/u
+    );
+  });
 });

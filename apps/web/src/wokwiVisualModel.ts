@@ -8,7 +8,7 @@ export type WokwiVisualState =
   | { kind: "servo"; tag: "wokwi-servo"; angle: number }
   | { kind: "ultrasonic"; tag: "wokwi-hc-sr04" }
   | { kind: "dht22"; tag: "wokwi-dht22" }
-  | { kind: "lcd1602"; tag: "wokwi-lcd1602"; text: string; pins: "i2c" }
+  | { kind: "lcd1602"; tag: "wokwi-lcd1602"; text: string; pins: "i2c"; backlight?: boolean }
   | {
       kind: "neopixel-strip";
       tag: "wokwi-neopixel";
@@ -60,26 +60,24 @@ export function parseRuntimeRgb(value: unknown) {
   return { red: channels[0] ?? 0, green: channels[1] ?? 0, blue: channels[2] ?? 0 };
 }
 
+export function parseRuntimePixelCodes(value: unknown, expectedCount?: number): string[] | undefined {
+  if (typeof value !== "string") return undefined;
+  const pixels = value.split(",").map((pixel) => pixel.trim().toUpperCase());
+  if (pixels.length > 64 || (expectedCount !== undefined && pixels.length !== expectedCount)) return undefined;
+  return pixels.every((pixel) => /^#[0-9A-F]{6}$/u.test(pixel)) ? pixels : undefined;
+}
+
 function parseRuntimePixelFrame(
   value: unknown,
   count: number,
   fallback: { red: number; green: number; blue: number }
 ) {
-  const pixels = String(value ?? "")
-    .split(",")
-    .map((pixel) => /^#[0-9a-f]{6}$/iu.exec(pixel.trim()))
-    .map((match) =>
-      match
-        ? {
-            red: Number.parseInt(match[0].slice(1, 3), 16) / 255,
-            green: Number.parseInt(match[0].slice(3, 5), 16) / 255,
-            blue: Number.parseInt(match[0].slice(5, 7), 16) / 255
-          }
-        : undefined
-    );
-  return pixels.length === count && pixels.every((pixel) => pixel !== undefined)
-    ? pixels as Array<{ red: number; green: number; blue: number }>
-    : Array.from({ length: count }, () => ({ ...fallback }));
+  const pixels = parseRuntimePixelCodes(value, count);
+  return pixels?.map((pixel) => ({
+    red: Number.parseInt(pixel.slice(1, 3), 16) / 255,
+    green: Number.parseInt(pixel.slice(3, 5), 16) / 255,
+    blue: Number.parseInt(pixel.slice(5, 7), 16) / 255
+  })) ?? Array.from({ length: count }, () => ({ ...fallback }));
 }
 
 export function createWokwiVisualState(
@@ -120,7 +118,7 @@ export function createWokwiVisualState(
       };
     case "wokwi-servo":
     case "servo":
-      return { kind: "servo", tag: "wokwi-servo", angle: normalizeServoAngle(stateValue(runtimeState, "ANGLE", "SIGNAL")) };
+      return { kind: "servo", tag: "wokwi-servo", angle: normalizeServoAngle(stateValue(runtimeState, "ANGLE")) };
     case "wokwi-hc-sr04":
     case "ultrasonic-hcsr04":
       return { kind: "ultrasonic", tag: "wokwi-hc-sr04" };
@@ -129,8 +127,16 @@ export function createWokwiVisualState(
     case "dht22":
       return { kind: "dht22", tag: "wokwi-dht22" };
     case "wokwi-lcd1602":
-    case "lcd-1602-i2c":
-      return { kind: "lcd1602", tag: "wokwi-lcd1602", text: String(stateValue(runtimeState, "LASTTEXT") ?? "Arduino Blocks Lab"), pins: "i2c" };
+    case "lcd-1602-i2c": {
+      const backlight = stateValue(runtimeState, "BACKLIGHT");
+      return {
+        kind: "lcd1602",
+        tag: "wokwi-lcd1602",
+        text: String(stateValue(runtimeState, "LASTTEXT") ?? "Arduino Blocks Lab"),
+        pins: "i2c",
+        ...(typeof backlight === "boolean" ? { backlight } : {})
+      };
+    }
     case "wokwi-neopixel-strip-composite":
     case "neopixel-strip": {
       const rgb = parseRuntimeRgb(stateValue(runtimeState, "NEOPIXEL", "RGB", "SIGNAL"));

@@ -10,8 +10,9 @@ const blocklyMocks = vi.hoisted(() => ({
   clearWorkspaceAndLoadFromXml: vi.fn()
 }));
 
-vi.mock("blockly/core", () => ({
+vi.mock("blockly", () => ({
   Blocks: {},
+  Toolbox: class {},
   Theme: {
     defineTheme: (name: string, options: { name: string }) => ({ name: options.name ?? name })
   },
@@ -22,11 +23,25 @@ vi.mock("blockly/core", () => ({
     workspaceToDom: () => document.createElement("xml")
   },
   inject: blocklyMocks.inject,
+  registry: {
+    DEFAULT: "default",
+    Type: { TOOLBOX: "toolbox" },
+    register: vi.fn()
+  },
   svgResize: blocklyMocks.svgResize,
   utils: {
     xml: {
       textToDom: () => document.createElement("xml")
     }
+  }
+}));
+
+vi.mock("@blockly/keyboard-navigation", () => ({
+  KeyboardNavigation: class {
+    static registerKeyboardNavigationStyles() {}
+    static registerFlyoutCursor() {}
+    dispose() {}
+    toggleShortcutDialog() {}
   }
 }));
 
@@ -45,11 +60,13 @@ import BlocklyWorkspace from "./BlocklyWorkspace";
 
 function createWorkspace() {
   const toolbox = { setVisible: vi.fn() };
+  const svgGroup = document.createElement("div");
   return {
     addChangeListener: vi.fn(),
     centerOnBlock: vi.fn(),
     clear: vi.fn(),
     dispose: vi.fn(),
+    getSvgGroup: () => svgGroup,
     getToolbox: () => toolbox,
     getTopBlocks: () => [],
     refreshToolboxSelection: vi.fn(),
@@ -109,6 +126,9 @@ describe("BlocklyWorkspace theme changes", () => {
 
     act(() => root.render(<BlocklyWorkspace {...sharedProps} themePreference="light" />));
     expect(blocklyMocks.inject).toHaveBeenCalledTimes(1);
+    expect(blocklyMocks.inject).toHaveBeenCalledWith(expect.any(HTMLElement), expect.objectContaining({
+      media: new URL(`${import.meta.env.BASE_URL}blockly-media/`, document.baseURI).href
+    }));
     workspace.toolbox.setVisible.mockClear();
 
     act(() => root.render(<BlocklyWorkspace {...sharedProps} themePreference="dark" />));

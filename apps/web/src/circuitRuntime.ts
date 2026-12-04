@@ -1,8 +1,13 @@
 import type { ComponentDefinition, ComponentInstance, PinValue, ProjectDocument, SimulationState } from "@abl/block-schema";
 import type { ProgramStep } from "@abl/block-schema";
+import { componentProgramPin } from "@abl/block-schema";
+import { buzzerSignal, dhtWiringIssue, dividerJunctionVoltage, idealUnoAdcCounts, idealUnoAnalogSupplyNets, idealUnoVoltageDividerNets, lcdWiringIssue, neoPixelWiringIssue, potentiometerWiperIssue, servoSignalIssue, servoSupplyIssue, ultrasonicWiringIssue, unoAnalogPin, unoAnalogReadPin, type DividerReading, type DividerResistance } from "./electricalSafety";
 
 export type CircuitRuntimeSnapshot = {
   pinValues: Record<string, PinValue>;
+  pinOutputs?: Record<string, PinValue>;
+  supplyVoltagesByNet?: Record<string, number>;
+  quickDividers?: Record<string, DividerReading>;
   componentState: Record<string, Record<string, PinValue>>;
   serialLog: string[];
   running: boolean;
@@ -48,7 +53,8 @@ type RuntimeFrameWhile = {
 type RuntimeFrame = RuntimeFrameRoot | RuntimeFrameRepeat | RuntimeFrameWhile;
 
 export type CircuitRuntimeConfig = {
-  project: Pick<ProjectDocument, "components" | "program" | "pinAssignments" | "connections" | "simulationState">;
+  project: Pick<ProjectDocument, "components" | "program" | "pinAssignments" | "connections" | "simulationState"> &
+    Partial<Pick<ProjectDocument, "boardId" | "nets">>;
   definitions: ComponentDefinition[];
   initialState?: SimulationState;
 };
@@ -61,6 +67,8 @@ export type CircuitRuntimeController = {
   setInput: (target: string, value: PinValue) => void;
   setInputs: (inputs: Record<string, PinValue>) => void;
   setComponentState: (componentId: string, key: string, value: PinValue) => void;
+  setDividerResistance: (adjustment: DividerResistance) => void;
+  validateDividerResistance: (adjustment: DividerResistance) => void;
   getSnapshot: () => CircuitRuntimeSnapshot;
   getPersistedState: () => SimulationState;
   isStopped: () => boolean;
@@ -68,6 +76,7 @@ export type CircuitRuntimeController = {
 
 type RuntimeState = {
   pinValues: Record<string, PinValue>;
+  pinOutputs: NonNullable<CircuitRuntimeSnapshot["pinOutputs"]>;
   pinModes: Record<string, "INPUT" | "OUTPUT" | "INPUT_PULLUP">;
   componentState: Record<string, Record<string, PinValue>>;
   serialLog: string[];
@@ -88,6 +97,15 @@ function normalizePinToken(value: unknown): string {
   if (!trimmed) return "";
   if (/^d(\d+)$/i.test(trimmed)) return trimmed.replace(/^d/i, "").toUpperCase();
   return trimmed.toUpperCase();
+}
+
+export function normalizeBehavioralPinValues(values: Record<string, PinValue> = {}): Record<string, PinValue> {
+  const normalized = new Map<string, PinValue>();
+  for (const [pin, value] of Object.entries(values)) {
+    const key = normalizePinToken(pin);
+    if (key && (pin === key || !normalized.has(key))) normalized.set(key, value);
+  }
+  return Object.fromEntries(normalized);
 }
 
 function normalizePinValue(value: unknown): PinValue {
@@ -201,24 +219,27 @@ function createPinMaps(
 
 function createRuntimeState(
   initialState: SimulationState | undefined,
-  componentsById: Map<string, ComponentInstance>
+  componentsById: Map<string, ComponentInstance>,
+  clearedOutputFields: ReadonlyMap<string, readonly string[]>
 ): RuntimeState {
+  const componentState = Object.fromEntries(
+    [...componentsById.values()].map((component) => [
+      component.id,
+      { ...component.pins, ...initialState?.componentState?.[component.id] }
+    ])
+  );
+  for (const [id, fields] of clearedOutputFields) {
+    const output = componentState[id];
+    if (!output) continue;
+    for (const key of Object.keys(output)) {
+      if (fields.includes(key.toUpperCase())) delete output[key];
+    }
+  }
   return {
-    pinValues: {
-      ...(initialState?.pinValues ?? {})
-    },
-    pinModes: {
-      ...(typeof initialState?.pinValues === "object" && initialState?.pinValues ? {} : {})
-    },
-    componentState: Object.fromEntries(
-      Array.from(componentsById.values()).map((component) => [
-        component.id,
-        {
-          ...component.pins,
-          ...(initialState?.componentState?.[component.id] ?? {})
-        }
-      ])
-    ) as Record<string, Record<string, PinValue>>,
+    pinValues: normalizeBehavioralPinValues(initialState?.pinValues),
+    pinOutputs: {},
+    pinModes: {},
+    componentState,
     serialLog: [...(initialState?.serialLog ?? [])],
     running: false,
     stepIndex: Number.isFinite(initialState?.stepIndex ?? 0) ? (initialState?.stepIndex ?? 0) : 0,
@@ -289,17 +310,68 @@ function makePinFinderAny(componentToBoardPins: Map<string, Map<string, string>>
 }
 
 export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRuntimeController {
+  const analogSupplyNets = idealUnoAnalogSupplyNets(config.project);
+  const analogSupplyInputs = new Map([...analogSupplyNets.values()].map(({ pin, voltage }) => [pin, voltage]));
+  const initialDividers = idealUnoVoltageDividerNets(config.project);
+  let dividers = new Map(initialDividers);
+  const dividerNetsByPin = new Map([...initialDividers].map(([netId, divider]) => [divider.pin, netId]));
   const componentsById = new Map(config.project.components.map((instance) => [instance.id, instance] as const));
+  const openKnobPins = new Map(config.project.components
+    .filter(component => component.componentId === "potentiometer" && potentiometerWiperIssue(config.project, component))
+    .map(component => [component.id, normalizePinToken(componentProgramPin(component, "signal"))]));
+  const unavailableDhtIds = new Set(config.project.components
+    .filter((component) => ["dht11", "dht22"].includes(component.componentId) &&
+      dhtWiringIssue(config.project, component))
+    .map((component) => component.id));
+  const unavailableUltrasonicIds = new Set(config.project.components
+    .filter((component) => component.componentId === "ultrasonic-hcsr04" && ultrasonicWiringIssue(config.project, component))
+    .map((component) => component.id));
+  const disconnectedOutputFields = new Map<string, readonly string[]>();
+  const unavailableBuzzers = new Set<string>();
+  const toneTimeRemainingMs = new Map<string, number>();
+  const transientToneFields = new Map<string, readonly string[]>();
+  for (const component of config.project.components) {
+    const { id, componentId } = component;
+    if (componentId === "lcd-1602-i2c" && lcdWiringIssue(config.project, id)) {
+      disconnectedOutputFields.set(id, ["LASTTEXT", "BACKLIGHT"]);
+    } else if (componentId === "neopixel-strip" && neoPixelWiringIssue(config.project, component)) {
+      disconnectedOutputFields.set(id, ["NEOPIXEL", "NEOPIXELPIXELS", "RGB"]);
+    } else if (componentId === "servo" && (servoSupplyIssue(config.project, id) || servoSignalIssue(config.project, component))) {
+      disconnectedOutputFields.set(id, ["ANGLE", "PULSEWIDTHUS"]);
+    } else if (componentId === "buzzer") {
+      transientToneFields.set(id, ["TONEFREQUENCY", "TONEDURATION"]);
+      const { boardId, nets } = config.project;
+      if (boardId && nets && buzzerSignal({ boardId, nets }, component).issue) unavailableBuzzers.add(id);
+    }
+  }
+  const clearedOutputFields = new Map([...disconnectedOutputFields, ...transientToneFields]);
   const callStack: RuntimeFrame[] = [];
 
   const { boardToComponent, componentToBoardPins, warnings } = createPinMaps(config.project, config.project.components);
-  const state = createRuntimeState(config.initialState, componentsById);
+  const openAnalogPins = new Set([...openKnobPins.values()].filter(pin => !boardToComponent.has(pin)));
+  function restoreRuntimeState(initialState?: SimulationState) {
+    const restored = createRuntimeState(initialState, componentsById, clearedOutputFields);
+    for (const pin of openAnalogPins) delete restored.pinValues[pin];
+    return restored;
+  }
+  const state = restoreRuntimeState(config.initialState);
 
   const findTargetPin = (componentId: string | undefined, pinPreferences: string[]) => {
     return makePinFinder(componentToBoardPins, pinPreferences)(componentId);
   };
   const findInputTargetPin = (componentId: string | undefined, exactPins: string[] = []) => {
     return makePinFinderAny(componentToBoardPins)(componentId, exactPins);
+  };
+  const findButtonInputPin = (componentId: string) => {
+    const pin = findInputTargetPin(componentId, ["BUTTON", "SIGNAL", "IN", "PIN", "BTN"]);
+    return /^(?:A)?\d+$/u.test(pin) ? pin : "";
+  };
+  const findProgramSignalPin = (componentId: string, legacyNames: string[]) => {
+    const component = componentsById.get(componentId);
+    const configuredPin = component ? normalizePinToken(componentProgramPin(component, "signal")) : "";
+    if (/^(?:A)?\d+$/u.test(configuredPin)) return configuredPin;
+    const legacyPin = findTargetPin(componentId, legacyNames);
+    return /^(?:A)?\d+$/u.test(legacyPin) ? legacyPin : "";
   };
 
   const rootWarnings = [...warnings];
@@ -318,22 +390,43 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
   }
 
   function setPinValue(pin: string, value: PinValue) {
-    const normalizedPin = normalizePinToken(pin);
-    if (!normalizedPin) return;
-    const normalizedValue = normalizePinValue(value);
-    state.pinValues[normalizedPin] = normalizedValue;
-
-    const binding = boardToComponent.get(normalizedPin);
+    state.pinValues[pin] = value;
+    const binding = boardToComponent.get(pin);
     if (binding && binding.kind === "component") {
       const componentState = (state.componentState[binding.componentId] = state.componentState[binding.componentId] ?? {});
-      componentState[binding.pin] = normalizedValue;
+      componentState[binding.pin] = value;
     }
   }
 
-  function getPinValue(pin: string): PinValue {
+  function getPinValue(pin: string, fallback: PinValue = "LOW"): PinValue {
     const normalizedPin = normalizePinToken(pin);
-    if (!normalizedPin) return "LOW";
-    return state.pinValues[normalizedPin] ?? "LOW";
+    if (!normalizedPin) return fallback;
+    return state.pinValues[normalizedPin] ?? fallback;
+  }
+
+  function pinModeKey(pin: string) {
+    return config.project.boardId === "arduino-uno" ? unoAnalogPin(pin) ?? pin : pin;
+  }
+
+  function writePin(pin: string, value: PinValue) {
+    const target = normalizePinToken(pin);
+    if (!target) return false;
+    const level = normalizePinValue(value);
+    const key = pinModeKey(target);
+    const mode = state.pinModes[key];
+    const drivesOutput = mode === undefined || mode === "OUTPUT";
+    const outputChanged = drivesOutput && state.pinOutputs[target] !== level;
+    if (config.project.boardId === "arduino-uno" && /^A[0-5]$/u.test(key)) {
+      const alias = String(Number(key.slice(1)) + 14);
+      delete state.pinOutputs[target === key ? alias : key];
+    }
+    if (drivesOutput) {
+      state.pinOutputs[target] = level;
+    } else {
+      delete state.pinOutputs[target];
+    }
+    setPinValue(target, level);
+    return outputChanged;
   }
 
   function setComponentStateValue(componentId: string, key: string, value: PinValue) {
@@ -365,8 +458,10 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
   }
 
   function resetState(nextState?: SimulationState) {
-    const restored = createRuntimeState(nextState, componentsById);
+    dividers = new Map(initialDividers);
+    const restored = restoreRuntimeState(nextState);
     state.pinValues = restored.pinValues;
+    state.pinOutputs = restored.pinOutputs;
     state.pinModes = restored.pinModes;
     state.componentState = restored.componentState;
     state.serialLog = restored.serialLog;
@@ -375,6 +470,7 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
     state.delayRemainingMs = restored.delayRemainingMs;
     state.warnings = [...rootWarnings];
     state.halted = undefined;
+    toneTimeRemainingMs.clear();
 
     callStack.length = 0;
     callStack.push({
@@ -468,14 +564,66 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
     return asLogicState(pinValue) === expected;
   }
 
-  function readInputState(step: { componentId?: string; pin?: PinValue }) {
+  function analogOutput(pin: string) {
+    const alias = String(Number(pin.slice(1)) + 14);
+    return state.pinOutputs[pin] ?? state.pinOutputs[alias];
+  }
+
+  function dividerVoltage(pin: string): number | undefined {
+    const mode = state.pinModes[pin];
+    if (mode !== undefined && mode !== "INPUT") return undefined;
+    if (analogOutput(pin) !== undefined) return undefined;
+    const id = dividerNetsByPin.get(pin);
+    const divider = id === undefined ? undefined : dividers.get(id);
+    return divider ? dividerJunctionVoltage(divider) : undefined;
+  }
+
+  function validateDividerResistance({ pin, upperOhms, lowerOhms }: DividerResistance) {
+    const id = dividerNetsByPin.get(pin);
+    const divider = id === undefined ? undefined : dividers.get(id);
+    if (id === undefined || !divider) {
+      throw new Error("This divider is no longer available.");
+    }
+    if (![upperOhms, lowerOhms].every(value => Number.isFinite(value) && value > 0)) {
+      throw new Error("Enter two resistances greater than zero.");
+    }
+    return { id, divider };
+  }
+
+  function setDividerResistance(adjustment: DividerResistance) {
+    const { id, divider } = validateDividerResistance(adjustment);
+    dividers.set(id, { ...divider, upperOhms: adjustment.upperOhms, lowerOhms: adjustment.lowerOhms });
+  }
+
+  function readAnalogPin(pin: string, fallback?: PinValue): PinValue {
+    const analog = unoAnalogReadPin(pin);
+    if (config.project.boardId === "arduino-uno" && analog) {
+      const output = analogOutput(analog);
+      if (output === "HIGH" || output === true) return 1023;
+      if (output === "LOW" || output === false) return 0;
+    }
+    const volts = analog === undefined || state.pinModes[analog] === "OUTPUT"
+      ? undefined
+      : analogSupplyInputs.get(analog) ?? dividerVoltage(analog);
+    return volts === undefined ? getPinValue(pin, fallback) : idealUnoAdcCounts(volts);
+  }
+
+  function readInputState(step: { componentId?: string; pin?: PinValue }, readPin = getPinValue) {
     const pin = toPinToken(step.pin);
     if (pin) {
-      return getPinValue(pin);
+      return readPin(pin);
+    }
+    const openKnobPin = step.componentId && openKnobPins.get(step.componentId);
+    if (openKnobPin) return readPin(openKnobPin, 0);
+    if (step.componentId && componentsById.get(step.componentId)?.componentId === "button") {
+      const inputPin = findButtonInputPin(step.componentId);
+      const programPin = inputPin || findProgramSignalPin(step.componentId, []);
+      if (programPin) return readPin(programPin, inputPin ? "LOW" : "HIGH");
+      return getComponentPinValue(step.componentId, "value", "LOW");
     }
     const inputPin = step.componentId ? findInputTargetPin(step.componentId, ["SIGNAL", "PIN", "DATA", "IN", "OUT", "VALUE"]) : "";
     if (inputPin) {
-      return getPinValue(inputPin);
+      return readPin(inputPin);
     }
     if (step.componentId) {
       return getComponentPinValue(step.componentId, "value", "LOW");
@@ -486,14 +634,14 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
   function executeStep(step: ProgramStep) {
     switch (step.kind) {
       case "digital-write": {
-        const target = step.componentId ? findTargetPin(step.componentId, ["SIGNAL", "PIN", "OUT", "LED", "DOUT", "VALUE"]) : normalizePinToken(step.pin);
+        const target = step.componentId ? findProgramSignalPin(step.componentId, ["SIGNAL", "PIN", "OUT", "LED", "DOUT", "VALUE"]) : normalizePinToken(step.pin);
         if (!target) {
           warn("Missing target pin for digital-write.");
           return;
         }
 
         const value = normalizePinValue(step.value);
-        setPinValue(target, value);
+        writePin(target, value);
         appendSerialLine(`digital ${target} = ${String(value)}`);
         break;
       }
@@ -504,7 +652,15 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
           warn("Missing pin for pin-mode.");
           return;
         }
-        state.pinModes[target] = step.mode;
+        const key = pinModeKey(target);
+        state.pinModes[key] = step.mode;
+        if (step.mode !== "OUTPUT") {
+          delete state.pinOutputs[target];
+          delete state.pinOutputs[key];
+          if (config.project.boardId === "arduino-uno" && /^A[0-5]$/u.test(key)) {
+            delete state.pinOutputs[String(Number(key.slice(1)) + 14)];
+          }
+        }
         appendSerialLine(`pinMode ${target} = ${step.mode}`);
         break;
       }
@@ -516,7 +672,7 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
           return;
         }
         const next = asLogicState(getPinValue(target)) === "HIGH" ? "LOW" : "HIGH";
-        setPinValue(target, next);
+        writePin(target, next);
         appendSerialLine(`digital ${target} toggled`);
         break;
       }
@@ -531,7 +687,8 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
         }
 
         const level = clamp(asNumber(step.value), 0, 255);
-        setPinValue(target, level);
+        state.pinModes[pinModeKey(target)] = "OUTPUT";
+        writePin(target, level);
         appendSerialLine(`analog ${target} = ${level}`);
         break;
       }
@@ -546,6 +703,9 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
         break;
       }
 
+      case "serial-echo":
+        // Virtual UART input is available in compiled firmware.
+        break;
       case "serial-print": {
         appendSerialLine(`${step.value}${step.newline === false ? "" : "\n"}`);
         break;
@@ -562,7 +722,7 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
 
         const resolvedInput = getPinValue(inputPin);
         const value = resolveCondition(resolvedInput, step.expectedValue) ? outputValue : "LOW";
-        setPinValue(outputPin, value);
+        writePin(outputPin, value);
         break;
       }
 
@@ -633,12 +793,14 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
       }
 
       case "button-controls-led": {
-        const buttonPin = findInputTargetPin(step.buttonId, ["BUTTON", "SIGNAL", "IN", "PIN", "BTN"]);
+        const buttonPin = findButtonInputPin(step.buttonId);
+        const programPin = buttonPin || findProgramSignalPin(step.buttonId, []);
         const ledPin = findTargetPin(step.ledId, ["LED", "SIGNAL", "PIN"]);
 
-        const pressed = buttonPin
-          ? asLogicState(getPinValue(buttonPin)) === "LOW"
-          : asLogicState(getComponentPinValue(step.buttonId, "state", "HIGH")) === "LOW";
+        const buttonValue = programPin
+          ? getPinValue(programPin, buttonPin ? "LOW" : "HIGH")
+          : getComponentPinValue(step.buttonId, "state", "HIGH");
+        const pressed = asLogicState(buttonValue) === "LOW";
 
         if (!ledPin) {
           warn("button-controls-led missing LED mapping.");
@@ -646,7 +808,7 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
         }
 
         const ledValue: PinValue = pressed ? "HIGH" : "LOW";
-        setPinValue(ledPin, ledValue);
+        const outputChanged = writePin(ledPin, ledValue);
         if (buttonPin) {
           const boardPin = getComponentBoardPin(step.buttonId, "BUTTON") ?? getComponentBoardPin(step.buttonId, "SIGNAL") ?? "";
           if (boardPin) {
@@ -656,41 +818,38 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
           setComponentStateValue(step.buttonId, "state", pressed ? "LOW" : "HIGH");
         }
         setComponentStateValue(step.ledId, "value", ledValue);
-        appendSerialLine(`${step.buttonId}: ${pressed ? "pressed" : "released"}`);
+        if (outputChanged) appendSerialLine(`${step.buttonId}: ${pressed ? "pressed" : "released"}`);
         break;
       }
 
       case "potentiometer-controls-servo": {
-        const potentiometerPin = findInputTargetPin(step.potentiometerId, ["SIGNAL", "ANALOG", "POT", "OUT", "DATA"]);
-        const servoPin = findTargetPin(step.servoId, ["SERVO", "PWM", "SIGNAL", "PIN"]);
+        const openKnobPin = openKnobPins.get(step.potentiometerId);
+        const potentiometerPin = openKnobPin ?? findInputTargetPin(step.potentiometerId, ["SIGNAL", "ANALOG", "POT", "OUT", "DATA"]);
+        const servoPin = findProgramSignalPin(step.servoId, ["SERVO", "PWM", "SIGNAL", "PIN"]);
 
         if (!potentiometerPin || !servoPin) {
           warn("potentiometer-controls-servo missing pin mapping.");
           return;
         }
 
-        const raw = asNumber(
-          potentiometerPin
-            ? getPinValue(potentiometerPin)
-            : getComponentPinValue(step.potentiometerId, "value", 512)
-        );
+        const raw = asNumber(getPinValue(potentiometerPin, 0));
         const angle = Math.round(clamp((raw / 1023) * 180, 0, 180));
-        setPinValue(servoPin, angle);
-        setComponentStateValue(step.servoId, "angle", angle);
-        appendSerialLine(`${step.servoId}: ${angle} deg`);
+        const outputChanged = writePin(servoPin, angle);
+        if (!disconnectedOutputFields.has(step.servoId)) setComponentStateValue(step.servoId, "angle", angle);
+        if (outputChanged) appendSerialLine(`${step.servoId}: ${angle} deg`);
         break;
       }
 
       case "servo-write": {
-        const pin = findTargetPin(step.componentId, ["SERVO", "PWM", "SIGNAL", "PIN"]);
+        const pin = findProgramSignalPin(step.componentId, ["SERVO", "PWM", "SIGNAL", "PIN"]);
         if (!pin) {
           warn("servo-write missing servo pin mapping.");
           return;
         }
 
         const angle = clamp(asNumber(step.angle), 0, 180);
-        setPinValue(pin, angle);
-        setComponentStateValue(step.componentId, "angle", angle);
+        writePin(pin, angle);
+        if (!disconnectedOutputFields.has(step.componentId)) setComponentStateValue(step.componentId, "angle", angle);
         appendSerialLine(`${step.componentId}: ${angle} deg`);
         break;
       }
@@ -708,9 +867,9 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
           return;
         }
 
-        setPinValue(in1, in1Value);
-        setPinValue(in2, in2Value);
-        setPinValue(enable, speed);
+        writePin(in1, in1Value);
+        writePin(in2, in2Value);
+        writePin(enable, speed);
         setComponentStateValue(step.componentId, "direction", step.direction);
         setComponentStateValue(step.componentId, "speed", speed);
         appendSerialLine(`${step.componentId}: ${step.direction} ${speed}`);
@@ -740,7 +899,7 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
         const value = `rgb(${Math.round(red)}, ${Math.round(green)}, ${Math.round(blue)})`;
 
         if (pin) {
-          setPinValue(pin, value);
+          writePin(pin, value);
         }
         setComponentStateValue(step.componentId, "rgb", value);
         appendSerialLine(`${step.componentId}: rgb ${value}`);
@@ -748,6 +907,10 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
       }
 
       case "ultrasonic-serial": {
+        if (unavailableUltrasonicIds.has(step.componentId)) {
+          appendSerialLine(`${step.label ?? step.componentId}: no echo`);
+          break;
+        }
         const legacyDistance = getComponentPinValue(step.componentId, "distanceCm", 42);
         const distance = clamp(
           asNumber(getComponentPinValue(step.componentId, "targetDistanceCm", legacyDistance)),
@@ -761,6 +924,10 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
       }
 
       case "dht-serial": {
+        if (unavailableDhtIds.has(step.componentId)) {
+          appendSerialLine(`${step.componentId}: no sensor response`);
+          break;
+        }
         const legacyTempC = getComponentPinValue(step.componentId, "tempC", 22);
         const tempC = clamp(
           asNumber(getComponentPinValue(step.componentId, "temperatureC", legacyTempC)),
@@ -775,44 +942,51 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
 
       case "lcd-print":
       case "oled-print": {
+        if (step.kind === "lcd-print" && disconnectedOutputFields.has(step.componentId)) break;
         setComponentStateValue(step.componentId, "lastText", step.text);
         appendSerialLine(`${step.componentId}: ${step.text}`);
         break;
       }
 
       case "neopixel-fill": {
-        const pin = findTargetPin(step.componentId, ["PIN", "DOUT", "DIN", "PIXEL", "DATA", "SIGNAL"]);
+        const pin = findProgramSignalPin(step.componentId, ["PIN", "DOUT", "DIN", "PIXEL", "DATA", "SIGNAL"]);
         const red = clamp(asNumber(step.red), 0, 255);
         const green = clamp(asNumber(step.green), 0, 255);
         const blue = clamp(asNumber(step.blue), 0, 255);
         const value = `rgb(${Math.round(red)}, ${Math.round(green)}, ${Math.round(blue)})`;
         if (pin) {
-          setPinValue(pin, value);
+          writePin(pin, value);
         }
-        setComponentStateValue(step.componentId, "neopixel", value);
+        if (!disconnectedOutputFields.has(step.componentId)) {
+          setComponentStateValue(step.componentId, "neopixel", value);
+        }
         appendSerialLine(`${step.componentId}: ${value}`);
         break;
       }
 
       case "tone": {
-        const frequency = clamp(asNumber(getComponentPinValue(step.componentId, "toneFrequency", step.frequency)), 31, 20000);
-        const duration = clamp(asNumber(getComponentPinValue(step.componentId, "toneDuration", step.duration ?? 250)), 0, 200000);
-        setComponentStateValue(step.componentId, "toneFrequency", frequency);
-        setComponentStateValue(step.componentId, "toneDuration", duration);
-        appendSerialLine(`tone ${step.componentId}: ${frequency}Hz for ${duration}ms`);
+        const { componentId } = step;
+        const frequency = clamp(step.frequency, 31, 20000);
+        const duration = clamp(step.duration ?? 250, 0, 200000);
+        if (!unavailableBuzzers.has(componentId)) {
+          setComponentStateValue(componentId, "toneFrequency", frequency);
+          setComponentStateValue(componentId, "toneDuration", duration);
+          if (duration > 0) toneTimeRemainingMs.set(componentId, duration);
+          else toneTimeRemainingMs.delete(componentId);
+        }
+        appendSerialLine(`tone ${componentId}: ${frequency}Hz for ${duration}ms`);
         break;
       }
 
       case "tone-stop": {
-        setComponentStateValue(step.componentId, "toneFrequency", 0);
-        setComponentStateValue(step.componentId, "toneDuration", 0);
+        if (!unavailableBuzzers.has(step.componentId)) stopTone(step.componentId);
         break;
       }
 
       case "relay-write": {
         const pin = findTargetPin(step.componentId, ["RELAY", "PIN", "SIGNAL"]);
         const value = normalizePinValue(step.value);
-        if (pin) setPinValue(pin, value);
+        if (pin) writePin(pin, value);
         setComponentStateValue(step.componentId, "relay", value);
         appendSerialLine(`${step.componentId}: relay ${value}`);
         break;
@@ -825,7 +999,7 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
       }
 
       case "read-analog-serial": {
-        const raw = readInputState(step);
+        const raw = readInputState(step, readAnalogPin);
         const value = clamp(asNumber(raw), 0, 1023);
         appendSerialLine(`${step.label ?? step.componentId ?? "Analog"}: ${Math.round(value)}`);
         break;
@@ -852,6 +1026,12 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
     return null;
   }
 
+  function stopTone(componentId: string) {
+    toneTimeRemainingMs.delete(componentId);
+    setComponentStateValue(componentId, "toneFrequency", 0);
+    setComponentStateValue(componentId, "toneDuration", 0);
+  }
+
   function runStep(maxOperations: number, elapsedMs = 0) {
     if (state.halted === "blocked") return getSnapshot();
     if (!state.running) {
@@ -860,32 +1040,26 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
     }
 
     let operations = 0;
-    let budgetMs = Math.max(0, Number(elapsedMs) || 0);
+    const timedAdvance = elapsedMs > 0;
+    let budgetMs = Math.max(0, elapsedMs || 0);
     while (operations < maxOperations && !state.halted) {
       if (!state.running) break;
 
       if (state.delayRemainingMs > 0) {
-        if (budgetMs > 0) {
-          const consumedMs = Math.min(state.delayRemainingMs, budgetMs);
-          state.delayRemainingMs = Math.max(0, state.delayRemainingMs - consumedMs);
-          budgetMs = Math.max(0, budgetMs - consumedMs);
-          state.stepIndex += 1;
-          operations += 1;
-          if (state.delayRemainingMs === 0) {
-            appendSerialLine("delay complete");
-          }
-          if (state.delayRemainingMs > 0) {
-            break;
-          }
-          continue;
+        if (timedAdvance && budgetMs === 0) break;
+        const consumedMs = Math.min(state.delayRemainingMs, timedAdvance ? budgetMs : 1);
+        state.delayRemainingMs -= consumedMs;
+        if (timedAdvance) budgetMs -= consumedMs;
+        for (const [componentId, remainingMs] of toneTimeRemainingMs) {
+          if (remainingMs <= consumedMs) stopTone(componentId);
+          else toneTimeRemainingMs.set(componentId, remainingMs - consumedMs);
         }
-
-        state.delayRemainingMs = Math.max(0, state.delayRemainingMs - 1);
         state.stepIndex += 1;
         operations += 1;
         if (state.delayRemainingMs === 0) {
           appendSerialLine("delay complete");
         }
+        if (timedAdvance && state.delayRemainingMs > 0) break;
         continue;
       }
 
@@ -915,6 +1089,16 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
   function getSnapshot(): CircuitRuntimeSnapshot {
     return {
       pinValues: { ...state.pinValues },
+      pinOutputs: { ...state.pinOutputs },
+      ...(analogSupplyNets.size ? {
+        supplyVoltagesByNet: Object.fromEntries([...analogSupplyNets].flatMap(([id, { pin, voltage }]) =>
+          state.pinModes[pin] === "OUTPUT" || analogOutput(pin) !== undefined ? [] : [[id, voltage]]
+        ))
+      } : {}),
+      quickDividers: Object.fromEntries([...dividers].flatMap(([netId, divider]) => {
+        const junctionVolts = dividerVoltage(divider.pin);
+        return junctionVolts === undefined ? [] : [[netId, { ...divider, junctionVolts }]];
+      })),
       componentState: Object.fromEntries(
         Object.entries(state.componentState).map(([componentId, values]) => [componentId, { ...values }])
       ) as Record<string, Record<string, PinValue>>,
@@ -947,7 +1131,7 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
   function setInput(target: string, value: PinValue) {
     const pin = normalizePinToken(target);
     if (!pin) return;
-    setPinValue(pin, value);
+    setPinValue(pin, normalizePinValue(value));
   }
 
   function setInputs(inputs: Record<string, PinValue>) {
@@ -970,6 +1154,8 @@ export function createCircuitRuntime(config: CircuitRuntimeConfig): CircuitRunti
     setInput,
     setInputs,
     setComponentState,
+    setDividerResistance,
+    validateDividerResistance,
     getSnapshot,
     getPersistedState,
     isStopped

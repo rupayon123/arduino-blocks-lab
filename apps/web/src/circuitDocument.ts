@@ -10,6 +10,7 @@ import type {
   PinAssignment,
   ProjectDocument
 } from "@abl/block-schema";
+import { retainedProgramPinField } from "@abl/block-schema";
 
 export type CircuitCanvasBounds = {
   minX: number;
@@ -250,6 +251,14 @@ function endpointIdentity(endpoint: CircuitEndpoint) {
   }
 }
 
+export function simulationWiringTopology(nets: readonly CircuitNet[] | undefined) {
+  return nets?.map(net => net.endpoints
+    .filter(endpoint => endpoint.kind !== "loose-end")
+    .map(endpointIdentity)
+    .sort())
+    .filter(terminals => terminals.length > 1);
+}
+
 function idPart(value: string) {
   return encodeURIComponent(value.trim()).replaceAll("%", "_").toLowerCase() || "unknown";
 }
@@ -313,26 +322,38 @@ function withCircuitNets(
   const nextBoardMap = legacyBoardMap(nets, project.boardId);
   const nextComponents = components.map((component) => {
     let pins = component.pins;
+    let configuration = component.configuration;
     const keys = new Set([...previousBoardMap.keys(), ...nextBoardMap.keys()]);
     for (const key of keys) {
       const separator = key.indexOf("\u0000");
       if (key.slice(0, separator) !== component.id) continue;
       const pin = key.slice(separator + 1);
+      const retainedField = retainedProgramPinField(component.componentId, pin);
+      const currentPin = pins[pin];
       const nextBoardPin = nextBoardMap.get(key);
       const previousBoardPin = previousBoardMap.get(key);
       if (nextBoardPin !== undefined) {
-        if (pins[pin] === nextBoardPin) continue;
+        if (retainedField && configuration?.[retainedField] !== undefined) {
+          configuration = { ...configuration };
+          delete configuration[retainedField];
+        }
+        if (currentPin === nextBoardPin) continue;
         if (pins === component.pins) pins = { ...pins };
         pins[pin] = nextBoardPin;
       } else if (
         previousBoardPin !== undefined &&
-        normalizedPin(pins[pin]) === normalizedPin(previousBoardPin)
+        currentPin !== undefined &&
+        normalizedPin(currentPin) === normalizedPin(previousBoardPin)
       ) {
+        if (retainedField) {
+          configuration = { ...configuration, [retainedField]: currentPin };
+        }
         if (pins === component.pins) pins = { ...pins };
         pins[pin] = "NC";
       }
     }
-    return pins === component.pins ? component : { ...component, pins };
+    if (pins === component.pins && configuration === component.configuration) return component;
+    return configuration ? { ...component, pins, configuration } : { ...component, pins };
   });
 
   const connections: CircuitConnection[] = [];
@@ -888,6 +909,18 @@ export function updateCircuitWire(
 export function createCircuitHistory(present: ProjectDocument, limit = defaultHistoryLimit): CircuitHistory {
   if (!Number.isInteger(limit) || limit < 1) throw new Error("Circuit history limit must be a positive integer.");
   return { past: [], present, future: [], limit };
+}
+
+export function circuitHistoryForProject(history: CircuitHistory, project: ProjectDocument): CircuitHistory {
+  if (history.present === project) return history;
+  const { simulationState: _previousSnapshot, ...previous } = history.present;
+  const { simulationState: _currentSnapshot, ...current } = project;
+  const fields = Object.keys(current) as (keyof typeof current)[];
+  if (fields.length === Object.keys(previous).length &&
+    fields.every(field => Object.hasOwn(previous, field) && Object.is(previous[field], current[field]))) {
+    return { ...history, present: project };
+  }
+  return createCircuitHistory(project, history.limit);
 }
 
 export function commitCircuitHistory(

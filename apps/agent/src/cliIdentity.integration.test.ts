@@ -1,9 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { writeNodeCliFixture } from "./nodeCliFixture";
 
 const cleanupRoots: string[] = [];
 const children: ChildProcess[] = [];
@@ -48,9 +49,8 @@ it("wrong bundled CLI identity disables status and blocks every hardware mutatio
   const root = await mkdtemp(join(tmpdir(), "abl-cli-identity-agent-"));
   cleanupRoots.push(root);
   const logPath = join(root, "calls.jsonl");
-  const cliPath = join(root, "arduino-cli.mjs");
-  const script = `#!${process.execPath}
-import { appendFileSync } from "node:fs";
+  const cliPath = join(root, "arduino-cli");
+  const script = `import { appendFileSync } from "node:fs";
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + "\\n");
 if (args[0] === "version") {
@@ -59,8 +59,7 @@ if (args[0] === "version") {
   console.log(JSON.stringify({ unexpectedHardwareCommand: args }));
 }
 `;
-  await writeFile(cliPath, script, { encoding: "utf8", mode: 0o700 });
-  await chmod(cliPath, 0o700);
+  await writeNodeCliFixture(cliPath, script);
 
   const port = await unusedLoopbackPort();
   const baseUrl = `http://127.0.0.1:${port}`;

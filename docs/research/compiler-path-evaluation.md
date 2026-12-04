@@ -241,47 +241,54 @@ evaluation. Before any future addition, update
 all required notices and corresponding-source instructions, and obtain a
 license review. This section records engineering constraints, not legal advice.
 
-## Adapter foundation added
+## Implemented local compiler path (state as of 2026-08-20)
 
-`apps/web/src/compilerAdapter.ts` now defines contract version `1.0.0` without
-binding it to HTTP, localhost, or WebAssembly. It includes:
+Contract `1.0.0` is now wired through the product rather than being an adapter
+stub. `App.tsx` uses the local-agent adapter and compiled-runtime hook to
+discover the pinned Uno toolchain, compile generated source, validate or restore
+an exact artifact, and run that artifact in the compiled AVR simulator. The
+same artifact identity is carried into the separately confirmed upload flow.
 
-- local-agent, self-hosted-service, and browser-WASM provider identities;
-- exact FQBN, source SHA-256, pinned library versions, and toolchain profile;
-- Intel HEX plus compiler/core/library manifest;
-- structured diagnostics and faults;
-- progress and `AbortSignal` cancellation;
-- request, manifest, diagnostic-path, and Intel HEX validation; and
-- rejection of stale/substituted artifacts before simulation.
+The original integration sequence is implemented as follows:
 
-The helper is intentionally not wired into `App.tsx` or the agent in this
-change. Existing compile/upload behavior remains untouched while the security
-and pairing work proceeds in parallel.
+1. `compiler.describe` and `compiler.compile` are authenticated, versioned
+   local-agent RPCs. The legacy sketch compile/upload methods remain separate.
+2. Each compile uses private request, build, and output directories. The agent
+   reads only the expected regular `Firmware.ino.hex`, validates and normalizes
+   it before cleanup, and returns a path-free manifest.
+3. Arduino CLI structured output proves the CLI, AVR core, compiler, installed
+   pins, and the exact requested external library versions selected for the
+   build. Additional platform libraries are covered by the exact core version.
+   Missing or different selected-library metadata fails closed; the compiler
+   never substitutes or installs a “latest” dependency.
+4. Compile request IDs are idempotent within an authenticated session: an
+   identical retry joins or reuses the bounded result, while a different
+   fingerprint is rejected. Browser cancellation reaches the shared native
+   compile only after all joined waiters leave. Abort and timeout terminate the
+   compiler process tree with bounded TERM-to-KILL escalation.
+5. IndexedDB stores only revalidated artifacts and is bounded to six records of
+   at most 384 KiB each, with corrupt, stale-source, wrong-board, and
+   dependency-mismatched records removed when possible.
+6. `LocalAgentCompilerAdapter` is the active provider for compiled Uno
+   simulation. The simulator accepts only a validated contract artifact and
+   records the exact artifact/source identity used for execution and upload
+   readiness.
+7. A seven-project real-CLI/compiled-runtime verifier and focused protocol,
+   GPIO, serial, timing, and input-event tests now exist. Fresh release evidence
+   is still required on the lowest supported desktop and iOS devices before
+   claiming device-wide parity.
+8. Self-hosted-service and browser-WASM identities remain extension points only;
+   neither a paid endpoint, credential, billing account, nor auto-upgrade path
+   is enabled.
 
-## Integration sequence
-
-1. Add a versioned local-agent RPC that accepts the adapter request. Keep the
-   existing RPC temporarily for upload compatibility.
-2. Compile to an explicit per-request output directory, read and normalize the
-   HEX before cleanup, and return the exact manifest. Never return host-absolute
-   diagnostic paths.
-3. Derive installed compiler, core, and library versions from Arduino CLI
-   structured output. Reject an unavailable pin instead of installing a
-   different “latest” version.
-4. Make request IDs idempotent, propagate cancellation to the child process,
-   and align the browser timeout with the compile timeout. A browser retry must
-   not start a duplicate native compiler process.
-5. Cache artifacts by contract version + source hash + FQBN + exact toolchain
-   profile + sorted libraries. Cache only validated artifacts; bound storage
-   and provide explicit clearing.
-6. Implement the browser `LocalAgentCompilerAdapter`, then make compiled Uno
-   simulation consume only validated artifacts through the same contract.
-7. Run all seven golden projects through local CLI and AVR8js; compare GPIO,
-   timing, serial, and input-event behavior before making firmware simulation
-   the default.
-8. Keep the service adapter disabled unless its capacity is free to the owner
-   and separately approved. Do not embed credentials, billing accounts, or
-   auto-upgrade paths.
+One cache boundary remains deliberate: the cache key is versioned and includes
+source hash, FQBN, and sorted exact libraries, while the toolchain profile stays
+inside the revalidated artifact instead of the lookup key. This allows a
+previously validated artifact to simulate offline. Physical upload re-reads the
+installed capabilities and rejects compiler, core, profile, or library drift.
+If cached simulation must instead require the currently installed profile, the
+profile must be added to lookup inputs and capability discovery must precede
+cache restore.
 
 ## Reconsideration gates for browser compilation
 

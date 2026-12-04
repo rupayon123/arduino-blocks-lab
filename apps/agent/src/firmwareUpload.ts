@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,7 +8,14 @@ import {
   normalizeIntelHex,
   type LocalCompilerCapabilities
 } from "./compilerBridge";
-import { firmwareUploadRequestSchema, type FirmwareUploadRequest } from "./rpcProtocol";
+import type { NativeUnoUploader } from "./nativeUnoUploader";
+import {
+  firmwareUploadRequestSchema,
+  NATIVE_UNO_COMPILER_VERSION,
+  NATIVE_UNO_TOOLCHAIN_PROFILE,
+  STOCK_TOOLCHAIN_PROFILE_PATTERN,
+  type FirmwareUploadRequest
+} from "./rpcProtocol";
 
 export const FIRMWARE_UPLOAD_EXEC_TIMEOUT_MS = 180_000;
 export const FIRMWARE_UPLOAD_EXEC_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
@@ -58,6 +65,7 @@ export type FirmwareUploadCliRunOptions = {
   timeout: number;
   maxBuffer: number;
   signal?: AbortSignal;
+  env?: NodeJS.ProcessEnv;
 };
 
 export type FirmwareUploadCliRunner = (
@@ -75,12 +83,11 @@ export type LocalFirmwareUploaderOptions = {
   tempRoot?: string;
   run?: FirmwareUploadCliRunner;
   describeCapabilities: FirmwareUploadCapabilitiesReader;
+  resolveNativeUploader?: () => Promise<NativeUnoUploader>;
+  checkNativePort?: (port: string) => Promise<boolean>;
   timeoutMs?: number;
   maxOutputBytes?: number;
 };
-
-const TOOLCHAIN_PROFILE_PATTERN =
-  /^arduino-cli-([0-9]+(?:\.[0-9]+){1,2}(?:[-+][0-9A-Za-z.-]+)?)\/arduino-avr-([0-9]+(?:\.[0-9]+){1,2}(?:[-+][0-9A-Za-z.-]+)?)$/u;
 
 function defaultCliRunner(executable: string, args: readonly string[], options: FirmwareUploadCliRunOptions) {
   return new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
@@ -92,6 +99,7 @@ function defaultCliRunner(executable: string, args: readonly string[], options: 
         timeout: options.timeout,
         maxBuffer: options.maxBuffer,
         signal: options.signal,
+        env: options.env,
         windowsHide: true,
         killSignal: "SIGTERM"
       },
@@ -104,6 +112,10 @@ function defaultCliRunner(executable: string, args: readonly string[], options: 
       }
     );
   });
+}
+
+async function isNativeSerialDevice(port: string): Promise<boolean> {
+  return lstat(port).then((info) => info.isCharacterDevice(), () => false);
 }
 
 function sha256(value: string) {
@@ -156,14 +168,16 @@ export function validateFirmwareUploadRequest(input: unknown): FirmwareUploadReq
     throw new FirmwareUploadError("ARTIFACT_INVALID", "Firmware target metadata does not match the upload request.", 400);
   }
 
-  const profile = TOOLCHAIN_PROFILE_PATTERN.exec(request.toolchainProfile);
-  if (!profile) {
-    throw new FirmwareUploadError("INVALID_REQUEST", "Firmware upload requires an exact Arduino CLI and AVR core profile.", 400);
+  const nativeUno = request.toolchainProfile === NATIVE_UNO_TOOLCHAIN_PROFILE;
+  if (nativeUno && !/^\/dev\/(?:cu|tty)\.[A-Za-z0-9_.-]+$/u.test(request.port)) {
+    throw new FirmwareUploadError("INVALID_REQUEST", "Native Uno upload requires a local macOS serial device port.", 400);
   }
+  const coreVersion = nativeUno ? "1.8.8" : STOCK_TOOLCHAIN_PROFILE_PATTERN.exec(request.toolchainProfile)?.[2];
   if (
     request.artifact.manifest.compiler !== "avr-g++" ||
     request.artifact.manifest.core !== "arduino:avr" ||
-    request.artifact.manifest.coreVersion !== profile[2]
+    request.artifact.manifest.coreVersion !== coreVersion ||
+    (nativeUno && request.artifact.manifest.compilerVersion !== NATIVE_UNO_COMPILER_VERSION)
   ) {
     throw new FirmwareUploadError("ARTIFACT_INVALID", "Firmware compiler or AVR core identity is inconsistent.", 400);
   }
@@ -180,7 +194,8 @@ export function validateFirmwareUploadRequest(input: unknown): FirmwareUploadReq
   return request;
 }
 
-function mapUploadFailure(error: unknown, signal?: AbortSignal): never {
+function mapUploadFailure(error: unknown, native: boolean, signal?: AbortSignal): never {
+  const tool = native ? "Native AVRDUDE" : "Arduino CLI";
   if (signal?.aborted || (error instanceof Error && (error as Error & { code?: string }).code === "ABORT_ERR")) {
     throw new FirmwareUploadError(
       "REQUEST_CANCELLED",
@@ -192,27 +207,27 @@ function mapUploadFailure(error: unknown, signal?: AbortSignal): never {
   }
   const processError = error as Error & { code?: string | number; killed?: boolean; signal?: string };
   if (processError?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-    throw new FirmwareUploadError("UPLOAD_OUTPUT_LIMIT", "Arduino CLI exceeded the bounded upload output limit.", 502, false, {
+    throw new FirmwareUploadError("UPLOAD_OUTPUT_LIMIT", `${tool} exceeded the bounded upload output limit.`, 502, false, {
       cause: error
     });
   }
-  if (processError?.killed || processError?.signal) {
+  if (processError?.killed || (!native && processError?.signal)) {
     throw new FirmwareUploadError(
       "UPLOAD_TIMEOUT",
-      "Arduino CLI upload timed out; check the board before trying again.",
+      `${tool} upload timed out; check the board before trying again.`,
       504,
       false,
       { cause: error }
     );
   }
   if (processError?.code === "ENOENT") {
-    throw new FirmwareUploadError("UPLOAD_UNAVAILABLE", "Arduino CLI is unavailable for firmware upload.", 503, false, {
+    throw new FirmwareUploadError("UPLOAD_UNAVAILABLE", `${tool} is unavailable for firmware upload.`, 503, false, {
       cause: error
     });
   }
   throw new FirmwareUploadError(
     "UPLOAD_FAILED",
-    "Arduino CLI could not verify the exact firmware upload. Check the board and cable before trying again.",
+    `${tool} could not verify the exact firmware upload. Check the board and cable before trying again.`,
     502,
     false,
     { cause: error }
@@ -224,6 +239,8 @@ export class LocalFirmwareUploader {
   private readonly tempRoot: string;
   private readonly run: FirmwareUploadCliRunner;
   private readonly describeCapabilities: FirmwareUploadCapabilitiesReader;
+  private readonly resolveNativeUploader?: () => Promise<NativeUnoUploader>;
+  private readonly checkNativePort: (port: string) => Promise<boolean>;
   private readonly timeoutMs: number;
   private readonly maxOutputBytes: number;
 
@@ -235,6 +252,8 @@ export class LocalFirmwareUploader {
     this.tempRoot = options.tempRoot ?? tmpdir();
     this.run = options.run ?? defaultCliRunner;
     this.describeCapabilities = options.describeCapabilities;
+    this.resolveNativeUploader = options.resolveNativeUploader;
+    this.checkNativePort = options.checkNativePort ?? isNativeSerialDevice;
     this.timeoutMs = options.timeoutMs ?? FIRMWARE_UPLOAD_EXEC_TIMEOUT_MS;
     this.maxOutputBytes = options.maxOutputBytes ?? FIRMWARE_UPLOAD_EXEC_MAX_BUFFER_BYTES;
     if (!Number.isInteger(this.timeoutMs) || this.timeoutMs < 1 || this.timeoutMs > FIRMWARE_UPLOAD_EXEC_TIMEOUT_MS) {
@@ -285,6 +304,24 @@ export class LocalFirmwareUploader {
     }
     throwIfAborted(options.signal);
 
+    let nativeUploader: NativeUnoUploader | undefined;
+    if (request.toolchainProfile === NATIVE_UNO_TOOLCHAIN_PROFILE) {
+      try {
+        nativeUploader = await this.resolveNativeUploader?.();
+        if (!nativeUploader) throw new Error("The native uploader is not configured.");
+      } catch (error) {
+        throwIfAborted(options.signal);
+        throw new FirmwareUploadError(
+          "UPLOAD_UNAVAILABLE",
+          "The pinned native Uno uploader is unavailable. Check the helper's AVRDUDE pilot setup.",
+          503,
+          false,
+          { cause: error }
+        );
+      }
+      throwIfAborted(options.signal);
+    }
+
     let requestRoot: string;
     try {
       requestRoot = await mkdtemp(join(this.tempRoot, "abl-firmware-upload-"));
@@ -298,14 +335,40 @@ export class LocalFirmwareUploader {
     try {
       await writeFile(hexPath, request.artifact.intelHex, { encoding: "utf8", mode: 0o600 });
       throwIfAborted(options.signal);
+      if (nativeUploader) {
+        if (hexPath.includes(":")) {
+          throw new FirmwareUploadError("UPLOAD_WORKSPACE_ERROR", "The native upload workspace path cannot contain a colon.", 500);
+        }
+        if (!(await this.checkNativePort(request.port))) {
+          throw new FirmwareUploadError(
+            "UPLOAD_UNAVAILABLE",
+            "The approved serial device is no longer present. Reconnect it and check the selected port.",
+            503
+          );
+        }
+        throwIfAborted(options.signal);
+      }
+      const processOptions = { timeout: this.timeoutMs, maxBuffer: this.maxOutputBytes, signal: options.signal };
       try {
-        await this.run(
-          this.cliPath,
-          ["upload", "-p", request.port, "--fqbn", SUPPORTED_FIRMWARE_UPLOAD_FQBN, "-i", hexPath, "--verify"],
-          { timeout: this.timeoutMs, maxBuffer: this.maxOutputBytes, signal: options.signal }
-        );
+        if (nativeUploader) {
+          // Match the Uno core's serial bootloader recipe. AVRDUDE verifies writes by default.
+          await this.run(
+            nativeUploader.executable,
+            [
+              "-N", "-C", nativeUploader.config, "-p", "m328p", "-c", "arduino",
+              "-P", request.port, "-b", "115200", "-D", "-U", `flash:w:${hexPath}:i`
+            ],
+            { ...processOptions, env: nativeUploader.env }
+          );
+        } else {
+          await this.run(
+            this.cliPath,
+            ["upload", "-p", request.port, "--fqbn", SUPPORTED_FIRMWARE_UPLOAD_FQBN, "-i", hexPath, "--verify"],
+            processOptions
+          );
+        }
       } catch (error) {
-        mapUploadFailure(error, options.signal);
+        mapUploadFailure(error, Boolean(nativeUploader), options.signal);
       }
       return {
         contractVersion: COMPILER_CONTRACT_VERSION,

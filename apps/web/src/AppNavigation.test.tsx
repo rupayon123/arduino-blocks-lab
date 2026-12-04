@@ -3,7 +3,7 @@
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CodeViewTabs, WorkspaceMoreMenu, type CodeView } from "./App";
+import { CodeViewTabs, WorkspaceMoreMenu, serialEventClosesActiveMonitor, type CodeView } from "./App";
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -42,6 +42,13 @@ describe("WorkspaceMoreMenu", () => {
     const summary = view.container.querySelector<HTMLElement>("summary")!;
     const generatedCode = Array.from(view.container.querySelectorAll<HTMLButtonElement>("button"))
       .find((button) => button.textContent?.includes("Generated code"))!;
+
+    details.open = true;
+    generatedCode.focus();
+    act(() => generatedCode.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(details.open).toBe(false);
+    expect(document.activeElement).toBe(summary);
+    expect(onGeneratedCode).not.toHaveBeenCalled();
 
     details.open = true;
     stack.scrollTop = 56;
@@ -99,5 +106,14 @@ describe("CodeViewTabs", () => {
     expect(document.activeElement).toBe(tabs()[0]);
 
     act(() => view.root.unmount());
+  });
+});
+
+describe("serial monitor event state", () => {
+  it("closes only the active monitor when the agent reports its process ended", () => {
+    expect(serialEventClosesActiveMonitor({ type: "serial.closed", port: "/dev/cu.uno" }, "/dev/cu.uno")).toBe(true);
+    expect(serialEventClosesActiveMonitor({ type: "serial.closed" }, "/dev/cu.uno")).toBe(true);
+    expect(serialEventClosesActiveMonitor({ type: "serial.closed", port: "/dev/cu.other" }, "/dev/cu.uno")).toBe(false);
+    expect(serialEventClosesActiveMonitor({ type: "serial.data", port: "/dev/cu.uno" }, "/dev/cu.uno")).toBe(false);
   });
 });

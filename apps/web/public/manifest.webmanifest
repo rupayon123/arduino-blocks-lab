@@ -2,7 +2,7 @@
   "name": "Arduino Blocks Lab",
   "short_name": "Blocks Lab",
   "description": "Build Arduino projects with beginner-friendly blocks, generated C++, browser simulation, and verified real-board upload.",
-  "id": "./",
+  "id": "/arduino-blocks-lab/",
   "lang": "en",
   "start_url": "./",
   "scope": "./",

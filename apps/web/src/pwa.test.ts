@@ -80,7 +80,7 @@ function createWorkerHarness(source = workerSource) {
   const listeners = new Map<string, (event: Record<string, unknown>) => void>();
   const entries = new Map<string, TestResponse>();
   const cache = {
-    match: vi.fn(async (input: string | TestRequest) => entries.get(cacheKey(input))),
+    match: vi.fn(async (input: string | TestRequest, _options?: { ignoreVary?: boolean }) => entries.get(cacheKey(input))),
     put: vi.fn(async (input: string | TestRequest, response: TestResponse) => {
       entries.set(cacheKey(input), response);
     })
@@ -168,7 +168,7 @@ describe("installable web app", () => {
     expect(register).not.toHaveBeenCalled();
   });
 
-  it("ships valid scope-relative manifest and icon metadata", () => {
+  it("ships a stable app identity and scope-relative launch and icon metadata", () => {
     const manifest = JSON.parse(readFileSync(new URL("../public/manifest.webmanifest", import.meta.url), "utf8")) as {
       id: string;
       start_url: string;
@@ -178,7 +178,7 @@ describe("installable web app", () => {
     };
     const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 
-    expect(manifest).toMatchObject({ id: "./", start_url: "./", scope: "./", display: "standalone" });
+    expect(manifest).toMatchObject({ id: "/arduino-blocks-lab/", start_url: "./", scope: "./", display: "standalone" });
     expect(manifest.icons).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ src: "./app-icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" }),
@@ -331,6 +331,7 @@ describe("offline worker policy", () => {
 
     await harness.install();
 
+    expect(harness.skipWaiting).not.toHaveBeenCalled();
     expect(harness.fetchMock.mock.calls.map(([request]) => request.url)).toEqual(
       expect.arrayContaining([
         "https://example.test/lab/",
@@ -363,7 +364,19 @@ describe("offline worker policy", () => {
     expect(harness.cacheStorage.open).not.toHaveBeenCalled();
   });
 
-  it("uses only its named cache for offline navigation and never replaces the installed shell from a later navigation", async () => {
+  it("keeps app entry navigations on the active worker's shell during a deployment", async () => {
+    const harness = createWorkerHarness();
+    const installedShell = testResponse("installed shell", { headers: { "content-type": "text/html" } });
+    harness.entries.set("https://example.test/lab/", installedShell);
+    harness.setFetch(async () => testResponse("new release shell", { headers: { "content-type": "text/html" } }));
+
+    for (const url of ["https://example.test/lab/?project=shared", "https://example.test/lab/index.html"]) {
+      await expect(harness.fetch(new TestRequest(url, { mode: "navigate" }))).resolves.toBe(installedShell);
+    }
+    expect(harness.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("uses only its named cache for offline navigation outside the app entry", async () => {
     const harness = createWorkerHarness();
     const cachedShell = testResponse("cached shell", { headers: { "content-type": "text/html" } });
     harness.entries.set("https://example.test/lab/", cachedShell);
@@ -376,10 +389,32 @@ describe("offline worker policy", () => {
     expect(harness.cacheStorage.open).toHaveBeenCalledWith(expect.stringMatching(/^abl-web-shell-/));
 
     harness.cache.put.mockClear();
-    harness.setFetch(async () => testResponse("lesson page", { headers: { "content-type": "text/html" } }));
-    await harness.fetch(new TestRequest("https://example.test/lab/lesson", { mode: "navigate" }));
-    await harness.fetch(new TestRequest("https://example.test/lab/", { mode: "navigate" }));
+    const onlinePage = testResponse("lesson page", { headers: { "content-type": "text/html" } });
+    harness.setFetch(async () => onlinePage);
+    await expect(harness.fetch(new TestRequest("https://example.test/lab/lesson", { mode: "navigate" }))).resolves.toBe(onlinePage);
     expect(harness.cache.put).not.toHaveBeenCalled();
+  });
+
+  it("reuses an injected static asset when a crossorigin request differs only by Vary headers", async () => {
+    const assetUrl = "https://example.test/lab/assets/app-123.js";
+    const builtWorker = workerSource.replace(
+      "const PRECACHE_ASSET_PATHS = /*__ABL_PRECACHE_ASSETS__*/ [];",
+      'const PRECACHE_ASSET_PATHS = ["assets/app-123.js"];'
+    );
+    const harness = createWorkerHarness(builtWorker);
+    const cachedAsset = testResponse("export {};", { headers: { vary: "Origin" } });
+    harness.entries.set(assetUrl, cachedAsset);
+    harness.cache.match.mockImplementation(async (input, options) =>
+      options?.ignoreVary ? harness.entries.get(cacheKey(input)) : undefined
+    );
+    harness.setFetch(async () => {
+      throw new Error("offline");
+    });
+
+    await expect(
+      harness.fetch(new TestRequest(assetUrl, { headers: { origin: "https://example.test" } }))
+    ).resolves.toBe(cachedAsset);
+    expect(harness.cache.match).toHaveBeenCalledWith(expect.any(TestRequest), { ignoreVary: true });
   });
 
   it("returns same-origin responses but does not persist private, no-store, redirected, non-basic, or Vary-star data", async () => {

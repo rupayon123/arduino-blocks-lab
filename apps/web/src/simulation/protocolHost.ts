@@ -69,10 +69,14 @@ export class SimulationProtocolHost {
           return response(request.requestId, { type: "snapshot", snapshot: runtime.pause() });
         case "step":
           return response(request.requestId, { type: "snapshot", snapshot: runtime.step() });
+        case "finish-wait":
+          return response(request.requestId, { type: "snapshot", snapshot: runtime.finishWait() });
         case "reset":
           return response(request.requestId, { type: "snapshot", snapshot: runtime.reset(command.state) });
         case "set-speed":
           return response(request.requestId, { type: "snapshot", snapshot: runtime.setSpeed(command.speed) });
+        case "set-divider":
+          return response(request.requestId, { type: "snapshot", snapshot: runtime.setDividerResistance(command.adjustment) });
         case "schedule-input": {
           const input = runtime.scheduleInput(command.atUs, command.target, command.value);
           return response(request.requestId, {

@@ -9,8 +9,10 @@ describe("workspace layout contracts", () => {
     expect(styles).toMatch(/\.topbar\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*50;/u);
   });
 
-  it("keeps every generated-code tab reachable on a narrow viewport", () => {
-    expect(styles).toMatch(/\.code-view-tabs\s*\{[^}]*overflow-x:\s*auto;[^}]*overflow-y:\s*hidden;/u);
+  it("fits the code language tabs in a narrow viewport with wrapped labels and touch targets", () => {
+    expect(styles).toMatch(
+      /@media \(max-width: 640px\)\s*\{\s*\.code-view-tabs\s*\{[^}]*grid-template-columns:\s*repeat\(3, minmax\(0, 1fr\)\);\s*[^}]*\}\s*\.code-view-tabs button\s*\{[^}]*min-height:\s*44px;[^}]*white-space:\s*normal;/u
+    );
   });
 
   it("gives the desktop generated-code panel a concrete viewport height", () => {

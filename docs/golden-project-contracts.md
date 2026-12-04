@@ -1,6 +1,6 @@
 # Golden project contracts
 
-These seven projects are the Arduino Blocks Lab version-one release fixtures. A
+These projects are the Arduino Blocks Lab version-one release fixtures. A
 project passes only when its saved document, generated sketch, browser
 simulation, compiled-firmware simulation, lesson checks, share/reopen flow, and
 supported physical Uno result agree with this contract.
@@ -43,7 +43,8 @@ baud.
 - **Input behavior:** released reads HIGH; pressed reads LOW.
 - **Output behavior:** LED is off when released and on while pressed.
 - **Lesson success:** press and release each produce the expected input and LED
-  transitions from the same runtime state.
+  transitions from the same runtime state. During Quick Preview Run, Execution
+  Trace records the initial output and each subsequent change.
 - **Failure fixtures:** floating input, button wired to 5 V while configured for
   pull-up, output/input pin conflict, missing LED resistor, and missing shared
   ground.
@@ -54,12 +55,15 @@ baud.
 - **Wiring:** potentiometer outer terminals to 5 V and GND, wiper to A0; servo
   signal to D9, power to 5 V, and ground to the shared ground net.
 - **Input behavior:** the knob exposes a deterministic ADC value from 0 to 1023.
+  If both outer terminals share GND, A0 is fixed at 0. If both share 5 V, A0 is
+  fixed at 1023. Test shows the wiring repair in place of the slider.
 - **Output behavior:** ADC values map monotonically to servo angles from 0 to
   180 degrees. Simulation clamps values outside the valid range.
 - **Accepted parity:** simulated and physical reference angles remain within
   3 degrees after settling; timing jitter is not treated as angular error.
 - **Lesson success:** minimum, midpoint, and maximum knob positions result in
-  approximately 0, 90, and 180 degrees.
+  approximately 0, 90, and 180 degrees. During Quick Preview Run, Execution
+  Trace retains the change when the knob stays at its new position.
 - **Failure fixtures:** wiper disconnected, power/ground reversed, missing
   shared ground, signal on an unsupported pin, and an explicitly unsupported
   high-current servo assumption.
@@ -120,6 +124,31 @@ baud.
   colors and reset returns the strip to its unlatched initial state.
 - **Failure fixtures:** RGB/GRB channel swap, truncated frame, missing latch,
   out-of-tolerance pulse, noise between frames, and independent-strip crosstalk.
+
+## 8. Tone Timing
+
+- **Parts and wiring:** Piezo buzzer between D8 and GND.
+- **Output behavior:** D8 alternates between pitches near 440 Hz and 880 Hz,
+  separated by quiet gaps. Reset clears the frequency reading.
+- **Failure fixtures:** Opening either buzzer wire leaves the D8 signal active
+  and reports the wiring problem at the buzzer.
+
+## 9. Voltage Divider
+
+- **Parts and wiring:** Two 10 kΩ resistors in series between 5 V and GND.
+  Their junction connects to A0 configured as INPUT.
+- **Input behavior:** The initial reading is 2.5 V and 512 ADC counts. Queue a
+  temporary change of the lower resistor to 20 kΩ at +250 ms. The modeled
+  junction stays at 2.5 V until that time, then rises to approximately 3.333 V
+  and the next sketch sample reads 682 ADC counts.
+- **Lesson success:** Quick Preview shows the same readings as the compiled
+  firmware. Compiled Test can stop on the first ADC sample of 682 and resume to
+  print it. Reset restores the saved values and clears pending changes and
+  serial history.
+- **Finish wait:** In Quick Preview, a change queued during a Wait updates the
+  junction by the end of the Wait. The next Step takes the new ADC sample.
+- **Failure fixture:** Opening the ground return removes the modeled junction
+  voltage while leaving the generated sketch byte-identical.
 
 ## Cross-project invariants
 

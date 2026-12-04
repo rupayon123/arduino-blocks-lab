@@ -15,7 +15,11 @@ test("renderer smoke probe targets the configured helper and performs health, se
   assert.match(script, /http:\/\/127\.0\.0\.1:48123\/session/);
   assert.match(script, /http:\/\/127\.0\.0\.1:48123\/rpc/);
   assert.match(script, /agent\.health/);
+  assert.match(script, /Start with Blink/);
+  assert.match(script, /Start another project/);
+  assert.match(script, /Use Blink starter/);
   assert.match(script, /Generated code/);
+  assert.match(script, /buttonTexts/);
   assert.match(script, /\.monaco-editor/);
   assert.match(script, /MonacoEnvironment/);
   assert.doesNotMatch(script, /127\.0\.0\.1:47631/);
@@ -77,12 +81,16 @@ test("renderer smoke probe result must prove the exact page and helper contract 
   );
   assert.throws(
     () => validateRendererAgentProbe({
-      probeError: { name: "Error", message: "Monaco did not render" }
+      probeError: {
+        name: "Error",
+        message: "Monaco did not render",
+        diagnostics: { buttonTexts: ["Start with Blink"] }
+      }
     }, {
       agentPort: 48123,
       appEntryUrl: "abl://app/index.html?agentPort=48123"
     }),
-    /packaged renderer probe threw Error: Monaco did not render/i
+    /packaged renderer probe threw Error: Monaco did not render.*Start with Blink/i
   );
   assert.throws(
     () => validateRendererAgentProbe({

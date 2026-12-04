@@ -1,9 +1,9 @@
-# ADR-0002: Platform boundaries for web and iOS
+# ADR-0002: Platform boundaries for web, macOS, and iPadOS
 
 - Status: Accepted for incremental implementation
 - Date: 2026-07-14
 - Owners: Arduino Blocks Lab maintainers
-- Decision scope: web version one and post-version-one iOS/iPadOS packaging
+- Decision scope: the desktop browser release, then macOS, then iPadOS
 
 ## Context
 
@@ -11,12 +11,13 @@ Arduino Blocks Lab is a React/Vite browser application today. Project state,
 downloads, clipboard operations, URL navigation, and the desktop Arduino helper
 are called directly from browser globals. The core project schema, catalog, and
 code generator are already platform-neutral, but the application shell cannot
-yet be packaged safely for iOS without browser-specific behavior leaking into
+yet be packaged safely for iPadOS without browser-specific behavior leaking into
 project and simulation logic.
 
-The approved product plan finishes the browser product first, then reuses it in
-a Capacitor iOS/iPadOS shell. A native rewrite would duplicate Blockly, circuit
-editing, simulation, lessons, and project-migration work.
+The product plan finishes the desktop browser product first and then qualifies
+the macOS program. The subsequent iPadOS work can reuse the shared application
+in a Capacitor shell. A native rewrite would duplicate Blockly, circuit editing,
+simulation, lessons, and project-migration work.
 
 ## Decision
 
@@ -81,10 +82,10 @@ They may not contain executable JavaScript, WebAssembly, or native plugins.
 ### 5. Hardware upload remains a separate transport
 
 The current desktop agent is a loopback Node service and cannot run unchanged
-inside iOS. The initial mobile product therefore supports learning, project
+inside iPadOS. The initial iPad product therefore supports learning, project
 authoring, and simulation. A later hardware milestone must prove one secure
 transport—such as an explicitly paired desktop LAN bridge or a selected
-BLE/Wi-Fi board—before mobile upload is advertised.
+BLE/Wi-Fi board—before iPad upload is advertised.
 
 ## Migration sequence
 
@@ -94,15 +95,15 @@ BLE/Wi-Fi board—before mobile upload is advertised.
 3. Bootstrap project state through `ProjectStore` and move autosave to the
    asynchronous contract.
 4. Extract compiler and board bridges from direct local-agent calls.
-5. Keep the simulation worker and its assets compatible with both web and a
-   locally packaged mobile build.
-6. Add the Capacitor shell only after the web version-one release gate passes.
+5. Finish the browser release and then qualify the macOS program.
+6. After macOS qualification, keep the worker and its assets compatible with
+   the locally packaged iPad build and add the Capacitor shell.
 
 ## Consequences
 
 ### Benefits
 
-- Web and iOS share one product implementation and project format.
+- The three platforms share one product implementation and project format.
 - Platform behavior can be tested without browser globals.
 - Storage, lifecycle, and file failures become explicit product states.
 - The simulator remains portable to workers and native web views.
@@ -114,7 +115,7 @@ BLE/Wi-Fi board—before mobile upload is advertised.
 - Asynchronous bootstrap and autosave require visible loading/error states.
 - The application temporarily contains direct browser calls while each path is
   migrated behind the new contracts.
-- Hardware upload on iOS needs a separate security and feasibility decision.
+- Hardware upload on iPadOS needs a separate security and feasibility decision.
 
 ## Verification
 
@@ -122,7 +123,7 @@ BLE/Wi-Fi board—before mobile upload is advertised.
 - Browser adapters typecheck without entering core packages.
 - Each migrated operation gains an adapter-level or application-level test.
 - The final web release must work with the browser adapters only.
-- The later iOS proof must pass the seven golden projects, lifecycle recovery,
+- The later iPadOS proof must pass the seven golden projects, lifecycle recovery,
   offline simulation, native import/export/share, and physical-device checks.
 
 ## References

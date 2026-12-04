@@ -36,7 +36,9 @@ type PendingNibble = {
  * including the controller's 8-bit-to-4-bit initialization sequence.
  */
 export class Pcf8574Lcd1602Peripheral implements FirmwarePeripheral {
-  readonly address: number;
+  private deviceAddress: number;
+  private host?: FirmwarePeripheralHost;
+  private unregister?: () => void;
   readonly columns: number;
   readonly rows: number;
   private cells: string[] = [];
@@ -49,24 +51,49 @@ export class Pcf8574Lcd1602Peripheral implements FirmwarePeripheral {
   private displayChanged = false;
 
   constructor(options: Pcf8574Lcd1602Options) {
-    if (!Number.isInteger(options.address) || options.address < 0 || options.address > 0x7f) {
-      throw new RangeError("LCD I2C address must be a 7-bit integer");
-    }
+    validateAddress(options.address);
     if (!Number.isInteger(options.columns) || options.columns < 1 || options.columns > MAX_LCD_COLUMNS) {
       throw new RangeError(`LCD columns must be an integer from 1 through ${MAX_LCD_COLUMNS}`);
     }
     if (!Number.isInteger(options.rows) || options.rows < 1 || options.rows > MAX_LCD_ROWS) {
       throw new RangeError(`LCD rows must be an integer from 1 through ${MAX_LCD_ROWS}`);
     }
-    this.address = options.address;
+    this.deviceAddress = options.address;
     this.columns = options.columns;
     this.rows = options.rows;
     this.clearCells();
   }
 
   connect(host: FirmwarePeripheralHost): () => void {
+    if (this.host) throw new Error("LCD peripheral is already connected");
+    this.unregister = this.registerAt(host, this.deviceAddress);
+    this.host = host;
+    let connected = true;
+    return () => {
+      if (!connected) return;
+      connected = false;
+      this.unregister?.();
+      this.unregister = undefined;
+      this.host = undefined;
+    };
+  }
+
+  get address(): number {
+    return this.deviceAddress;
+  }
+
+  setAddress(address: number): void {
+    validateAddress(address);
+    if (address === this.deviceAddress) return;
+    const unregister = this.host && this.registerAt(this.host, address);
+    this.unregister?.();
+    this.unregister = unregister;
+    this.deviceAddress = address;
+  }
+
+  private registerAt(host: FirmwarePeripheralHost, address: number): () => void {
     const slave: FirmwareTwiSlave = {
-      address: this.address,
+      address,
       writeByte: (value) => {
         this.writeExpander(value);
         return true;
@@ -180,5 +207,11 @@ export class Pcf8574Lcd1602Peripheral implements FirmwarePeripheral {
       return row * this.columns + address - offset;
     }
     return undefined;
+  }
+}
+
+function validateAddress(address: number): void {
+  if (!Number.isInteger(address) || address < 0 || address > 0x7f) {
+    throw new RangeError("LCD I2C address must be a 7-bit integer");
   }
 }

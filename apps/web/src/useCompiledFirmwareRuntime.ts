@@ -8,6 +8,7 @@ import {
   describeLocalAgentCompiler,
   sha256Text,
   type CompileProgress,
+  type CompileFaultCode,
   type CompilerAdapter,
   type CompilerLibrary,
   type FirmwareArtifact,
@@ -17,9 +18,12 @@ import {
   MAX_FIRMWARE_SIMULATION_ADVANCE_US,
   createFirmwareSimulationClient,
   type FirmwareCircuitRuntimeSnapshot,
+  type FirmwareEdgeCondition,
+  type FirmwareAdcCondition,
   type FirmwareSimulationCapabilityReport,
   type FirmwareSimulationClient
 } from "./firmwareSimulation";
+import { DEFAULT_FIRMWARE_STEP_US, type FirmwareDividerAdjustment } from "./firmwareSimulation/protocol";
 import type { AppLifecycleGateway } from "./platform/contracts";
 import type { RuntimeBoardInputTarget, RuntimeBoardInputValue } from "./boardInputs";
 import {
@@ -29,7 +33,6 @@ import {
 } from "./firmwareArtifactCache";
 
 const TICK_INTERVAL_MS = 50;
-const STEP_DURATION_US = 1_000;
 
 export type CompiledFirmwareRuntimeStatus =
   | "idle"
@@ -52,6 +55,7 @@ export type CompiledFirmwareRuntimeDiagnostics = {
   progress?: CompileProgress;
   fallbackReason?: string;
   error?: string;
+  runtimeInterrupted?: boolean;
 };
 
 export type CompiledFirmwareExecutionProof = {
@@ -71,13 +75,14 @@ type Options = {
   source: string;
   fqbn: string;
   libraries: readonly CompilerLibrary[];
+  toolchainProfile?: string;
   runtimeKey: string;
   initialInputs?: readonly RuntimeBoardInputValue[];
   active: boolean;
   speed: number;
   lifecycle: AppLifecycleGateway;
   onPersistSnapshot: (snapshot: FirmwareCircuitRuntimeSnapshot) => void;
-  onError?: (message: string) => void;
+  onError?: (message: string, code?: CompileFaultCode) => void;
   compilerAdapter?: CompilerAdapter;
   describeCompiler?: DescribeCompiler;
   createClient?: CreateFirmwareClient;
@@ -132,12 +137,13 @@ function digitalValue(value: PinValue) {
 async function applyFirmwareInputs(
   client: FirmwareSimulationClient,
   inputs: readonly RuntimeBoardInputValue[],
-  atUs: number
+  atUs: number,
+  reset = false
 ) {
   let snapshot: FirmwareCircuitRuntimeSnapshot | undefined;
   for (const input of inputs) {
     if (input.target) {
-      snapshot = await applyFirmwareComponentInput(client, input.target, input.value);
+      snapshot = await applyFirmwareComponentInput(client, input.target, reset ? input.resetValue ?? input.value : input.value);
       continue;
     }
     const normalizedPin = input.pin.trim().toUpperCase();
@@ -170,6 +176,14 @@ function applyFirmwareComponentInput(
   if (target.key.trim().toLowerCase() === "targetdistancecm") {
     return client.setUltrasonicDistance(target.componentId, ultrasonicDistance(value));
   }
+  if (target.key.trim().toLowerCase() === "echoenabled") {
+    if (typeof value !== "boolean") throw new RangeError("HC-SR04 echo setting must be boolean");
+    return client.setUltrasonicEcho(target.componentId, value);
+  }
+  if (target.key.trim().toLowerCase() === "skipnextecho") {
+    if (typeof value !== "boolean") throw new RangeError("Skip next echo setting must be boolean");
+    return client.setUltrasonicSkipNextEcho(target.componentId, value);
+  }
   if (target.key.trim().toLowerCase() === "temperaturec") {
     return client.setDhtReading(target.componentId, {
       temperatureC: finiteComponentNumber("DHT temperature", value)
@@ -180,7 +194,17 @@ function applyFirmwareComponentInput(
       humidity: finiteComponentNumber("DHT humidity", value)
     });
   }
+  if (target.key.trim().toLowerCase() === "corruptnextdhtchecksum") {
+    if (typeof value !== "boolean") throw new RangeError("DHT checksum fault setting must be boolean");
+    return client.setDhtChecksumFault(target.componentId, value);
+  }
   return Promise.reject(new Error(`Unsupported compiled component input: ${target.key}`));
+}
+
+function inputKey(target: RuntimeBoardInputTarget): string {
+  return typeof target === "string"
+    ? target.trim().toUpperCase()
+    : JSON.stringify([target.componentId, target.key.trim().toLowerCase()]);
 }
 
 export function useCompiledFirmwareRuntime({
@@ -188,6 +212,7 @@ export function useCompiledFirmwareRuntime({
   source,
   fqbn,
   libraries,
+  toolchainProfile,
   runtimeKey,
   initialInputs = [],
   active,
@@ -202,15 +227,18 @@ export function useCompiledFirmwareRuntime({
 }: Options) {
   const [artifact, setArtifact] = useState<FirmwareArtifact | null>(null);
   const [runtimeSnapshot, setRuntimeSnapshot] = useState<FirmwareCircuitRuntimeSnapshot | null>(null);
+  const [pendingNumericInputs, setPendingNumericInputs] = useState<ReadonlyMap<string, { value: number }>>(() => new Map());
   const [executionProof, setExecutionProof] = useState<CompiledFirmwareExecutionProof | null>(null);
   const [diagnostics, setDiagnostics] = useState<CompiledFirmwareRuntimeDiagnostics>({
     status: "idle",
     virtualTimeUs: 0
   });
   const clientRef = useRef<FirmwareSimulationClient | null>(null);
+  const unsubscribeFatalRef = useRef<(() => void) | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const generationRef = useRef(0);
   const runIntentRef = useRef(false);
+  const runIdRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const commandTailRef = useRef<Promise<void>>(Promise.resolve());
   const projectRef = useRef(project);
@@ -239,6 +267,31 @@ export function useCompiledFirmwareRuntime({
     timerRef.current = null;
   }, []);
 
+  const stopRuntime = useCallback(() => {
+    generationRef.current += 1;
+    runIntentRef.current = false;
+    clearTimer();
+    abortRef.current?.abort();
+    abortRef.current = null;
+    const client = clientRef.current;
+    clientRef.current = null;
+    unsubscribeFatalRef.current?.();
+    unsubscribeFatalRef.current = null;
+    commandTailRef.current = Promise.resolve();
+    if (client) void client.dispose().catch(() => undefined);
+  }, [clearTimer]);
+
+  const clearActiveRuntime = useCallback(() => {
+    stopRuntime();
+    setArtifact(null);
+    setRuntimeSnapshot(null);
+    setPendingNumericInputs(new Map());
+    setExecutionProof(null);
+    executionIdentityRef.current = null;
+    snapshotRef.current = null;
+    ticksSincePersistRef.current = 0;
+  }, [stopRuntime]);
+
   const commitSnapshot = useCallback((snapshot: FirmwareCircuitRuntimeSnapshot, persist = true) => {
     snapshotRef.current = snapshot;
     setRuntimeSnapshot(snapshot);
@@ -254,20 +307,30 @@ export function useCompiledFirmwareRuntime({
     }));
     if (persist) {
       ticksSincePersistRef.current = 0;
-      persistRef.current(snapshot);
+      // A project can restore pin levels, but pending scheduler events belong to this run.
+      const transientPresses = snapshot.buttonPulses?.filter((pulse) => pulse.phase === "pressed");
+      if (transientPresses?.length) {
+        const pinValues = { ...snapshot.pinValues };
+        for (const { pin } of transientPresses) {
+          pinValues[pin] = "HIGH";
+          if (pin.startsWith("A")) pinValues[`D${14 + Number(pin.slice(1))}`] = "HIGH";
+        }
+        persistRef.current({ ...snapshot, pinValues });
+      } else {
+        persistRef.current(snapshot);
+      }
     }
   }, []);
 
   const fail = useCallback(
     (error: unknown) => {
       const message = errorMessage(error);
-      runIntentRef.current = false;
-      clearTimer();
-      setExecutionProof(null);
-      setDiagnostics((current) => ({ ...current, status: "error", error: message }));
-      errorRef.current?.(message);
+      const runtimeInterrupted = clientRef.current !== null;
+      clearActiveRuntime();
+      setDiagnostics({ status: "error", virtualTimeUs: 0, error: message, runtimeInterrupted });
+      errorRef.current?.(message, error instanceof CompileFault ? error.code : undefined);
     },
-    [clearTimer]
+    [clearActiveRuntime]
   );
 
   const recordExecutionProof = useCallback((snapshot: FirmwareCircuitRuntimeSnapshot) => {
@@ -324,18 +387,23 @@ export function useCompiledFirmwareRuntime({
 
   const runTick = useCallback(async () => {
     if (!runIntentRef.current || !active) return;
+    const runId = runIdRef.current;
     let remainingUs = Math.max(1, Math.round(TICK_INTERVAL_MS * 1_000 * Math.max(0.25, Math.min(4, speedRef.current))));
     let snapshot: FirmwareCircuitRuntimeSnapshot | undefined;
     while (remainingUs > 0 && runIntentRef.current) {
       const durationUs = Math.min(remainingUs, MAX_FIRMWARE_SIMULATION_ADVANCE_US);
       snapshot = await enqueue((client) => client.advanceMicroseconds(durationUs));
-      if (!snapshot) return;
+      if (!snapshot || runId !== runIdRef.current || !runIntentRef.current) return;
+      if (!snapshot.running) {
+        runIntentRef.current = false;
+        break;
+      }
       remainingUs -= durationUs;
     }
     if (!snapshot) return;
     ticksSincePersistRef.current += 1;
     recordExecutionProof(snapshot);
-    commitSnapshot(snapshot, ticksSincePersistRef.current >= 4);
+    commitSnapshot(snapshot, !snapshot.running || ticksSincePersistRef.current >= 4);
     if (snapshot.running && runIntentRef.current && active) scheduleTick();
   }, [active, commitSnapshot, enqueue, recordExecutionProof, scheduleTick]);
   tickRef.current = runTick;
@@ -343,28 +411,17 @@ export function useCompiledFirmwareRuntime({
   const cacheLookup = useCallback((): FirmwareArtifactCacheLookup => ({
     source,
     fqbn,
-    libraries
-  }), [fqbn, libraries, source]);
+    libraries,
+    toolchainProfile
+  }), [fqbn, libraries, source, toolchainProfile]);
 
-  const beginArtifactAttempt = useCallback((status: "idle" | "discovering") => {
-    const generation = generationRef.current + 1;
-    generationRef.current = generation;
-    runIntentRef.current = false;
-    clearTimer();
-    abortRef.current?.abort();
+  const beginArtifactAttempt = useCallback(() => {
+    clearActiveRuntime();
     const controller = new AbortController();
     abortRef.current = controller;
-    const previousClient = clientRef.current;
-    clientRef.current = null;
-    if (previousClient) void previousClient.dispose();
-    setArtifact(null);
-    setRuntimeSnapshot(null);
-    setExecutionProof(null);
-    executionIdentityRef.current = null;
-    snapshotRef.current = null;
-    setDiagnostics({ status, virtualTimeUs: 0 });
-    return { generation, controller };
-  }, [clearTimer]);
+    setDiagnostics({ status: "idle", virtualTimeUs: 0 });
+    return { generation: generationRef.current, controller };
+  }, [clearActiveRuntime]);
 
   const initializeArtifact = useCallback(async (
     compiled: FirmwareArtifact,
@@ -388,7 +445,7 @@ export function useCompiledFirmwareRuntime({
     try {
       snapshot = await applyFirmwareInputs(client, initialInputsRef.current, 0);
     } catch (error) {
-      await client.dispose();
+      await client.dispose().catch(() => undefined);
       throw error;
     }
     if (generation !== generationRef.current || controller.signal.aborted) {
@@ -396,6 +453,14 @@ export function useCompiledFirmwareRuntime({
       return false;
     }
     clientRef.current = client;
+    const unsubscribe = client.onFatalError((error) => {
+      if (generation === generationRef.current && clientRef.current === client) fail(error);
+    });
+    if (generation !== generationRef.current || clientRef.current !== client) {
+      unsubscribe();
+      return false;
+    }
+    unsubscribeFatalRef.current = unsubscribe;
     executionIdentityRef.current = {
       artifactHash,
       artifactRequestId: compiled.requestId,
@@ -417,7 +482,7 @@ export function useCompiledFirmwareRuntime({
     });
     commitSnapshot(snapshot, false);
     return true;
-  }, [commitSnapshot, createClient, runtimeKey, source]);
+  }, [commitSnapshot, createClient, fail, runtimeKey, source]);
 
   const restoreCachedArtifact = useCallback(async (
     generation: number,
@@ -429,7 +494,7 @@ export function useCompiledFirmwareRuntime({
   }, [cacheLookup, initializeArtifact]);
 
   const prepare = useCallback(async () => {
-    const { generation, controller } = beginArtifactAttempt("idle");
+    const { generation, controller } = beginArtifactAttempt();
 
     try {
       if (await restoreCachedArtifact(generation, controller)) return;
@@ -455,7 +520,7 @@ export function useCompiledFirmwareRuntime({
         }
       });
       if (generation !== generationRef.current || controller.signal.aborted) return;
-      await artifactCacheRef.current.store(cacheLookup(), compiled);
+      await artifactCacheRef.current.store({ ...cacheLookup(), toolchainProfile: target.toolchainProfile }, compiled);
       if (generation !== generationRef.current || controller.signal.aborted) return;
       await initializeArtifact(compiled, generation, controller, "compiler");
     } catch (error) {
@@ -464,15 +529,28 @@ export function useCompiledFirmwareRuntime({
     }
   }, [beginArtifactAttempt, cacheLookup, describeCompiler, fail, fqbn, initializeArtifact, libraries, restoreCachedArtifact, source]);
 
-  const run = useCallback(() => {
-    if (!active || !clientRef.current) return;
+  const startRun = useCallback((operation: (client: FirmwareSimulationClient) => Promise<FirmwareCircuitRuntimeSnapshot>) => {
+    if (!active || !clientRef.current || runIntentRef.current) return;
+    const runId = ++runIdRef.current;
     runIntentRef.current = true;
-    void enqueue((client) => client.run()).then((snapshot) => {
-      if (!snapshot) return;
+    void enqueue(operation).then((snapshot) => {
+      if (!snapshot || runId !== runIdRef.current || !runIntentRef.current) return;
       commitSnapshot(snapshot);
       scheduleTick();
     });
   }, [active, commitSnapshot, enqueue, scheduleTick]);
+
+  const run = useCallback((condition?: FirmwareEdgeCondition) => {
+    startRun((client) => condition ? client.runToEdge(condition) : client.run());
+  }, [startRun]);
+
+  const runToAdc = useCallback((condition: FirmwareAdcCondition) => {
+    startRun((client) => client.runToAdc(condition));
+  }, [startRun]);
+
+  const runToSerial = useCallback((text: string) => {
+    startRun((client) => client.runToSerial(text));
+  }, [startRun]);
 
   const pause = useCallback(() => {
     runIntentRef.current = false;
@@ -482,12 +560,13 @@ export function useCompiledFirmwareRuntime({
     });
   }, [clearTimer, commitSnapshot, enqueue]);
 
-  const step = useCallback(() => {
+  const step = useCallback((durationUs = DEFAULT_FIRMWARE_STEP_US) => {
+    if (!Number.isInteger(durationUs) || durationUs < 1 || durationUs > MAX_FIRMWARE_SIMULATION_ADVANCE_US) return;
     runIntentRef.current = false;
     clearTimer();
     void enqueue(async (client) => {
       await client.run();
-      const snapshot = await client.advanceMicroseconds(STEP_DURATION_US);
+      const snapshot = await client.advanceMicroseconds(durationUs);
       await client.pause();
       return { ...snapshot, running: false };
     }).then((snapshot) => {
@@ -498,19 +577,63 @@ export function useCompiledFirmwareRuntime({
     });
   }, [clearTimer, commitSnapshot, enqueue, recordExecutionProof]);
 
-  const reset = useCallback(() => {
+  const restart = useCallback((operation: (client: FirmwareSimulationClient) => Promise<FirmwareCircuitRuntimeSnapshot>, resetInputs = false) => {
     runIntentRef.current = false;
     clearTimer();
     void enqueue(async (client) => {
-      await client.reset();
-      return applyFirmwareInputs(client, initialInputsRef.current, 0);
+      await operation(client);
+      return applyFirmwareInputs(client, initialInputsRef.current, 0, resetInputs);
     }).then((snapshot) => {
       if (snapshot) commitSnapshot(snapshot);
     });
   }, [clearTimer, commitSnapshot, enqueue]);
 
+  const reset = useCallback(() => restart((client) => client.reset(), true), [restart]);
+
+  const restartWithLcdAddress = useCallback((componentId: string, address: number) => {
+    restart((client) => client.restartWithLcdAddress(componentId, address));
+  }, [restart]);
+
+  const applySimulationInput = useCallback(async (
+    command: (client: FirmwareSimulationClient) => Promise<FirmwareCircuitRuntimeSnapshot>
+  ): Promise<string | undefined> => {
+    const result = await enqueue(async (client) => {
+      try {
+        return { snapshot: await command(client) };
+      } catch (error) {
+        return { error: errorMessage(error) };
+      }
+    });
+    if (!result) return "The compiled simulation changed. Try again when it is ready.";
+    if (result.snapshot) commitSnapshot(result.snapshot);
+    return result.error;
+  }, [commitSnapshot, enqueue]);
+
+  const queueSerialText = useCallback((text: string) =>
+    applySimulationInput((client) => client.queueSerialText(text)), [applySimulationInput]);
+
+  const setDividerResistance = useCallback((adjustment: FirmwareDividerAdjustment) =>
+    applySimulationInput((client) => client.setDividerResistance(adjustment)), [applySimulationInput]);
+
+  const scheduleButtonPulse = useCallback((pin: string, durationMs: number) => {
+    void enqueue((client) => client.scheduleButtonPulse(pin, durationMs)).then((snapshot) => {
+      if (snapshot) commitSnapshot(snapshot);
+    });
+  }, [commitSnapshot, enqueue]);
+
+  const scheduleAnalogStep = useCallback((pin: string, value: number, delayMs: number) => {
+    void enqueue((client) => client.scheduleAnalogStep(pin, value, delayMs)).then((snapshot) => {
+      if (snapshot) commitSnapshot(snapshot);
+    });
+  }, [commitSnapshot, enqueue]);
+
   const setInput = useCallback(
     (target: RuntimeBoardInputTarget, value: PinValue) => {
+      if (!clientRef.current) return;
+      const key = inputKey(target);
+      const pending = typeof value === "number" && Number.isFinite(value) ? { value } : undefined;
+      if (pending) setPendingNumericInputs((current) => new Map(current).set(key, pending));
+
       const atUs = snapshotRef.current?.virtualTimeUs ?? 0;
       const operation = typeof target === "string"
         ? (() => {
@@ -521,34 +644,40 @@ export function useCompiledFirmwareRuntime({
           })()
         : (client: FirmwareSimulationClient) => applyFirmwareComponentInput(client, target, value);
       void enqueue(operation).then((snapshot) => {
-        if (snapshot) commitSnapshot(snapshot);
+        if (snapshot) {
+          if (!snapshot.running && snapshot.edgeRun?.status === "matched") {
+            runIntentRef.current = false;
+            clearTimer();
+          }
+          commitSnapshot(snapshot);
+        }
+        if (pending) setPendingNumericInputs((current) => {
+          // A worker response for an older value must leave the newest edit visible.
+          if (current.get(key) !== pending) return current;
+          const next = new Map(current);
+          next.delete(key);
+          return next;
+        });
       });
     },
-    [commitSnapshot, enqueue]
+    [clearTimer, commitSnapshot, enqueue]
+  );
+
+  const readPendingNumericInput = useCallback(
+    (target: RuntimeBoardInputTarget) => pendingNumericInputs.get(inputKey(target))?.value,
+    [pendingNumericInputs]
   );
 
   useEffect(() => {
-    generationRef.current += 1;
-    abortRef.current?.abort();
-    abortRef.current = null;
-    runIntentRef.current = false;
-    clearTimer();
-    setArtifact(null);
-    setRuntimeSnapshot(null);
-    setExecutionProof(null);
-    executionIdentityRef.current = null;
-    snapshotRef.current = null;
+    clearActiveRuntime();
     cacheRestoreKeyRef.current = null;
     setDiagnostics({ status: "idle", virtualTimeUs: 0 });
-    const client = clientRef.current;
-    clientRef.current = null;
-    if (client) void client.dispose();
-  }, [clearTimer, runtimeKey, source]);
+  }, [clearActiveRuntime, runtimeKey, source]);
 
   useEffect(() => {
     if (!active || cacheRestoreKeyRef.current === runtimeKey) return;
     cacheRestoreKeyRef.current = runtimeKey;
-    const { generation, controller } = beginArtifactAttempt("idle");
+    const { generation, controller } = beginArtifactAttempt();
     void restoreCachedArtifact(generation, controller).catch((error) => {
       if (generation !== generationRef.current || controller.signal.aborted) return;
       fail(error);
@@ -566,15 +695,7 @@ export function useCompiledFirmwareRuntime({
     [lifecycle, pause]
   );
 
-  useEffect(() => () => {
-    generationRef.current += 1;
-    abortRef.current?.abort();
-    runIntentRef.current = false;
-    clearTimer();
-    const client = clientRef.current;
-    clientRef.current = null;
-    if (client) void client.dispose();
-  }, [clearTimer]);
+  useEffect(() => stopRuntime, [stopRuntime]);
 
   return {
     artifact,
@@ -584,9 +705,17 @@ export function useCompiledFirmwareRuntime({
     isRunning: diagnostics.status === "running",
     prepare,
     run,
+    runToAdc,
+    runToSerial,
     pause,
     step,
     reset,
+    restartWithLcdAddress,
+    queueSerialText,
+    setDividerResistance,
+    scheduleButtonPulse,
+    scheduleAnalogStep,
+    readPendingNumericInput,
     setInput
   };
 }

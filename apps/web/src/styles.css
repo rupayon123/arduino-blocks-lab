@@ -1952,8 +1952,8 @@ button:disabled {
   background: var(--block-canvas);
 }
 
-.blockly-host .blocklySvg,
-.blockly-host svg {
+/* Blockly also mounts transparent drag and animation SVGs above its toolbox. */
+.blockly-host .blocklySvg {
   background: var(--block-canvas);
 }
 
@@ -2139,7 +2139,6 @@ button:disabled {
 }
 
 .blockly-host .blocklyMainBackground {
-  fill: var(--block-canvas) !important;
   stroke: transparent !important;
 }
 
@@ -2147,14 +2146,93 @@ button:disabled {
   opacity: 0.58;
 }
 
+#shortcuts .shortcut-modal .close-modal {
+  min-width: 44px;
+  min-height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 8px;
+  color: var(--heading);
+  cursor: pointer;
+}
+
+#shortcuts .shortcut-modal .header {
+  padding-inline-end: 48px;
+}
+
+#shortcuts .shortcut-modal .close-modal .material-symbols-outlined {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+#shortcuts .shortcut-modal .close-modal::before {
+  content: "";
+  width: 22px;
+  height: 22px;
+  background:
+    linear-gradient(45deg, transparent 46%, currentColor 46% 54%, transparent 54%),
+    linear-gradient(-45deg, transparent 46%, currentColor 46% 54%, transparent 54%);
+}
+
+@media (max-width: 640px) {
+  #shortcuts .shortcut-modal {
+    width: calc(100vw - 32px);
+    max-width: none;
+    max-height: calc(100dvh - 32px);
+    padding: 18px 10px 18px 14px;
+  }
+
+  #shortcuts .shortcut-container {
+    width: 100%;
+    min-width: 0;
+    padding: 4px;
+  }
+
+  #shortcuts .shortcut-table {
+    width: 100%;
+    table-layout: fixed;
+  }
+
+  #shortcuts .shortcut-table td {
+    padding: 0.3em 0.25em;
+    overflow-wrap: anywhere;
+    text-wrap: wrap;
+    white-space: normal;
+  }
+
+  #shortcuts .shortcut-table td:first-child {
+    width: 42%;
+  }
+
+  #shortcuts .shortcut-combo {
+    display: inline-flex;
+    max-width: 100%;
+    flex-wrap: wrap;
+    gap: 2px;
+    text-wrap: wrap;
+  }
+
+  #shortcuts .shortcut-table .key {
+    margin: 2px;
+  }
+}
+
 .code-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
   padding: 0;
 }
 
 .icon-workspace {
   min-height: 0;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto max-content;
+  align-content: start;
   gap: 14px;
   padding: 16px;
   overflow: auto;
@@ -2234,6 +2312,11 @@ button:disabled {
   border-radius: 8px;
   background: var(--panel);
   box-shadow: var(--shadow);
+}
+
+.icon-program {
+  grid-template-rows: auto auto;
+  align-content: start;
 }
 
 .icon-panel-heading {
@@ -2342,7 +2425,6 @@ button:disabled {
   display: grid;
   align-content: start;
   gap: 9px;
-  overflow: auto;
 }
 
 .icon-step {
@@ -2401,6 +2483,34 @@ button:disabled {
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.icon-wait-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px;
+}
+
+.icon-wait-field input {
+  width: 8ch;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.icon-wait-error {
+  display: block;
+  padding-inline: 3px;
+  color: var(--ink);
+  white-space: normal;
 }
 
 .icon-step-actions {
@@ -2513,6 +2623,14 @@ button:disabled {
   color: var(--heading);
   font-size: 23px;
   line-height: 1.1;
+}
+
+.circuit-built-in-note {
+  max-width: 50ch;
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.45;
 }
 
 .circuit-stats {
@@ -3223,6 +3341,11 @@ html[data-theme="dark"] .breadboard-model {
   white-space: nowrap;
 }
 
+.firmware-prepare-card .firmware-recovery-action {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
 .firmware-prepare-card code {
   max-width: 96px;
   overflow: hidden;
@@ -3237,6 +3360,10 @@ html[data-theme="dark"] .breadboard-model {
   align-items: center;
   justify-content: center;
   gap: 6px;
+}
+
+.sim-control-row .finish-sim-wait {
+  grid-column: 1 / -1;
 }
 
 .simulation-warnings {
@@ -3419,6 +3546,34 @@ html[data-theme="dark"] .breadboard-model {
   color: var(--muted);
   font-size: 12px;
 }
+
+.board-ultrasonic-input { display: grid; min-width: 0; }
+.ultrasonic-echo-toggle { display: flex; align-items: center; min-height: 44px; gap: 8px; padding-inline: 8px; }
+.sensor-one-shot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.sensor-one-shot button { min-height: 44px; }
+.sensor-one-shot output { color: var(--muted); }
+.dht-checksum-fault { margin-top: 10px; }
+
+.serial-unfinished {
+  min-width: 0;
+  margin: 8px 0 0;
+}
+.serial-unfinished figcaption { color: var(--muted); font-size: .875rem; }
+.serial-unfinished pre {
+  max-height: 7rem;
+  margin: 4px 0 0;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--field);
+  color: var(--heading);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.serial-export { margin-top: 8px; }
+.serial-export button { min-height: 44px; max-width: 100%; }
 
 .circuit-transcript span {
   display: block;
@@ -3968,12 +4123,10 @@ html[data-theme="dark"] .breadboard-model {
 }
 
 .code-view-tabs {
-  height: 46px;
+  min-height: 46px;
   display: flex;
   align-items: center;
   gap: 8px;
-  overflow-x: auto;
-  overflow-y: hidden;
   padding: 6px 10px;
   border-bottom: 1px solid var(--line);
   background: var(--panel);
@@ -3993,8 +4146,24 @@ html[data-theme="dark"] .breadboard-model {
 
 .code-view-panel {
   min-height: 0;
-  height: calc(100% - 46px);
+  min-width: 0;
   overflow: hidden;
+}
+
+@media (max-width: 640px) {
+  .code-view-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: stretch;
+  }
+
+  .code-view-tabs button {
+    height: auto;
+    min-height: 44px;
+    padding: 4px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 .lessons-panel {
@@ -4499,6 +4668,9 @@ html[data-theme="dark"] .breadboard-model {
 }
 
 .mission-step.test,
+.mission-step.compiled-preview,
+.mission-step.pin-timing,
+.mission-step.quick-preview,
 .mission-step.upload {
   border-left-color: var(--green);
 }
@@ -6434,8 +6606,14 @@ html[data-theme="dark"] .breadboard-model {
     grid-template-columns: 1fr;
   }
 
+  .mission-panel {
+    align-content: start;
+    grid-template-rows: auto auto max-content;
+  }
+
   .mission-workbench {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: max-content;
     overflow: visible;
   }
 
@@ -7035,19 +7213,19 @@ html[data-theme="dark"] .breadboard-model {
   display: none;
 }
 
-.workspace-grid.mode-blocks.style-blocks.step-upload {
+.workspace-grid.mode-blocks.step-upload.view-workflow {
   grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   overflow: auto;
 }
 
-.workspace-grid.step-upload > .left-panel,
-.workspace-grid.step-upload > .main-panel,
-.workspace-grid.step-upload .right-panel > .panel-section:not(.agent) {
+.workspace-grid.step-upload.view-workflow > .left-panel,
+.workspace-grid.step-upload.view-workflow > .main-panel,
+.workspace-grid.step-upload.view-workflow .right-panel > .panel-section:not(.agent) {
   display: none;
 }
 
-.workspace-grid.mode-blocks.style-blocks.step-upload > .right-panel {
+.workspace-grid.mode-blocks.step-upload.view-workflow > .right-panel {
   width: min(960px, 100%);
   padding: 0;
   border: 0;
@@ -7580,6 +7758,22 @@ html[data-theme="dark"] .breadboard-model {
   background: var(--field);
   color: var(--ink);
   text-align: left;
+}
+
+.circuit-part-empty {
+  margin: 0;
+  padding: 12px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 7px;
+  background: var(--field);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.circuit-part-empty strong {
+  color: var(--heading);
 }
 
 .circuit-part-list > button span {
@@ -8207,3 +8401,260 @@ wokwi-arduino-nano.circuit-board-element {
     forced-color-adjust: none;
   }
 }
+
+/* The test bench follows document flow so the circuit editor cannot clip the run controls. */
+.circuit-panel[data-focus="test"] {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: clamp(12px, 2vw, 26px);
+  overflow: auto;
+  background: var(--field);
+}
+.circuit-panel[data-focus="test"] > * { flex: none; width: min(100%, 1100px); margin-inline: auto; }
+.test-bench-heading { display: flex; align-items: end; justify-content: space-between; gap: 20px; }
+.test-bench-heading h2, .board-monitor h3 { margin: 2px 0 0; color: var(--heading); }
+.test-bench-heading h2 { font-size: clamp(24px, 3vw, 36px); line-height: 1.12; }
+.test-bench-heading p { max-width: 38ch; margin: 0; color: var(--muted); font-size: 14px; line-height: 1.45; }
+.test-bench-heading span, .board-monitor header > span {
+  color: var(--muted); font-size: 12px; font-weight: 750; letter-spacing: .04em;
+}
+.test-console { display: grid; grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.test-readouts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  align-items: start;
+  gap: 14px;
+}
+.test-readouts > section { min-width: 0; }
+.test-readouts h3 { margin: 0; color: var(--heading); font-size: 16px; }
+.test-lcd-readout { margin: 0; min-width: 0; }
+.test-lcd-readout + .test-lcd-readout { margin-top: 12px; }
+.test-lcd-readout figcaption { color: var(--muted); }
+.test-lcd-readout pre {
+  margin: 6px 0 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--field);
+  color: var(--heading);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.test-component-readout { margin: 0; }
+.simulator-wiring-hint { margin: 8px 0 0; color: var(--muted); }
+.test-component-readout + .test-component-readout { margin-top: 12px; }
+.test-component-readout figcaption { color: var(--muted); }
+.test-component-readout dl { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 0; }
+.test-component-readout dl > div { flex: 1 1 120px; padding: 8px; background: var(--field); border-radius: 6px; }
+.test-component-readout dt { color: var(--muted); }
+.test-component-readout dd { margin: 4px 0 0; color: var(--heading); font-weight: 700; font-variant-numeric: tabular-nums; }
+.test-readout-note { margin: 6px 0 0; color: var(--muted); }
+.lcd-address-test { margin-top: 12px; }
+.lcd-address-test fieldset { display: flex; flex-wrap: wrap; gap: 0 16px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.lcd-address-test label { display: flex; align-items: center; gap: 6px; min-height: 44px; }
+.lcd-address-test input { accent-color: var(--action); }
+.test-change-log { margin-top: 12px; min-width: 0; }
+.test-change-log summary { min-height: 44px; padding-block: 10px; cursor: pointer; }
+.test-change-log table { width: 100%; border-collapse: collapse; text-align: start; font-variant-numeric: tabular-nums; }
+.test-change-log caption { text-align: start; padding-block: 8px 4px; color: var(--muted); }
+.test-change-log th, .test-change-log td { padding: 6px; border-bottom: 1px solid var(--line); text-align: start; overflow-wrap: anywhere; }
+.test-change-log button { min-height: 44px; margin-top: 10px; }
+.pixel-frame { margin: 0; }
+.pixel-frame + .pixel-frame { margin-top: 12px; }
+.pixel-frame figcaption, .pixel-frame p { color: var(--muted); }
+.pixel-frame p { margin: 6px 0 0; }
+.pixel-frame-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 82px), 1fr));
+  gap: 8px;
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.pixel-frame-grid li { display: grid; gap: 4px; padding: 8px; border-radius: 6px; background: var(--field); }
+.pixel-frame-grid code { color: var(--heading); font-variant-numeric: tabular-nums; }
+.pixel-frame-swatch { min-height: 16px; border: 1px solid var(--line); border-radius: 4px; }
+.test-readouts .circuit-transcript span { overflow-wrap: anywhere; }
+.test-console .simulation-control-card, .board-monitor {
+  min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--paper);
+}
+.circuit-panel[data-focus="test"] .test-console .simulation-control-card {
+  order: 0; padding: clamp(14px, 2vw, 24px); gap: 16px; background: var(--paper); border-color: var(--line);
+}
+.test-console .circuit-card-heading { flex-wrap: wrap; gap: 6px; }
+.test-console .circuit-card-heading strong { font-size: 18px; }
+.test-console .bench-status { font-weight: 700; color: var(--heading); }
+.test-console .bench-status.ready { color: var(--green-ink); }
+.test-console .bench-status.blocked { color: var(--coral-ink); }
+.test-console .sim-engine-switch, .test-console .sim-control-row { margin: 0; }
+.test-console .sim-engine-switch button { min-height: 62px; }
+.test-console .sim-engine-switch strong, .test-console .firmware-prepare-card strong { font-size: 14px; }
+.test-console .sim-engine-switch small, .test-console .firmware-prepare-card small { font-size: 12px; line-height: 1.4; }
+.test-console .sim-control-row button, .test-console .firmware-prepare-card button { min-height: 44px; }
+.test-console .sim-control-row button:first-child:enabled { background: var(--action); color: var(--action-text); border-color: var(--action); }
+.board-monitor { overflow: hidden; }
+.board-monitor header { padding: 14px 18px 10px; }
+.board-monitor-stage {
+  display: grid; place-items: center; min-height: 136px; padding: 8px 16px;
+  background: radial-gradient(circle, var(--line) 1px, transparent 1px) 0 0 / 14px 14px, var(--field);
+}
+.board-monitor-stage .circuit-board-element { width: auto; max-width: 100%; }
+.board-monitor-reading { display: flex; align-items: center; gap: 10px; padding: 10px 16px; min-height: 44px; }
+.board-monitor-reading i { width: 13px; height: 13px; border-radius: 50%; border: 2px solid var(--muted); }
+.board-monitor-reading[data-lit="true"] i { background: #ffb92b; border-color: #805300; }
+.board-monitor-reading small { margin-left: 4px; color: var(--muted); }
+.board-monitor-reading strong { margin-left: auto; color: var(--heading); }
+.circuit-panel[data-focus="test"] .circuit-workbench-direct { display: grid; grid-template-columns: 1fr; }
+.test-circuit-details, .test-runtime-details { min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+.test-circuit-details > summary, .test-runtime-details > summary { min-height: 44px; padding: 12px 16px; color: var(--heading); font-weight: 700; cursor: pointer; }
+.test-runtime-details .runtime-diagnostics { padding: 0 16px 12px; }
+.circuit-panel[data-focus="test"] .circuit-guidance { overflow: visible; }
+@media (max-width: 760px) {
+  .test-bench-heading { display: grid; gap: 4px; }
+  .test-bench-heading p { max-width: none; }
+  .test-console { grid-template-columns: minmax(0, 1fr); }
+  .board-monitor-stage { min-height: 116px; }
+  .test-console .firmware-prepare-card { grid-template-columns: 1fr; }
+}
+
+.test-console .sim-control-row button { border-radius: var(--radius-control); }
+.test-console .sim-step-row, .test-console .sim-step-row label {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+}
+.test-console .sim-step-row { justify-content: space-between; color: var(--muted); font-size: 13px; }
+.test-console .sim-step-row select { min-height: 44px; max-width: 100%; }
+.test-console .sim-step-row strong { color: var(--heading); font-variant-numeric: tabular-nums; }
+.test-console .sim-speed-row, .test-console .sim-speed-row > span {
+  display: flex; align-items: center; gap: 10px;
+}
+.test-console .sim-speed-row { color: var(--muted); font-size: 13px; }
+.test-console .sim-speed-row output { font-variant-numeric: tabular-nums; color: var(--heading); min-width: 3ch; }
+.test-console .sim-speed-row input { flex: 1; min-width: 0; accent-color: var(--action); }
+.board-monitor-reading { background: var(--field); border-block: 1px solid var(--line); }
+
+.classroom-hardware {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px 18px; align-items: center;
+  padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--field);
+}
+.classroom-hardware strong { color: var(--heading); }
+.classroom-hardware p { margin: 4px 0 0; color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
+.classroom-hardware button { min-height: 44px; display: inline-flex; gap: 8px; align-items: center; justify-content: center; padding: 8px 12px; }
+@media (max-width: 640px) { .classroom-hardware { grid-template-columns: 1fr; } }
+
+.skip-to-editor { position: fixed; top: 8px; left: 8px; z-index: 100; transform: translateY(calc(-100% - 12px)); padding: 8px 14px; background: var(--paper); color: var(--heading); }
+.skip-to-editor:focus { transform: none; }
+
+.pin-timing {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--heading);
+}
+.pin-timing-header { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.pin-timing-header > div:first-child { flex: 1 1 230px; }
+.pin-timing-export { display: flex; flex-wrap: wrap; gap: 8px; }
+.pin-timing h3, .pin-timing p { margin: 0; }
+.pin-timing p { color: var(--muted); }
+.pin-timing-header label { display: grid; gap: 4px; font-weight: 700; }
+.pin-timing-header select, .pin-timing-header button { min-height: 44px; max-width: 100%; }
+.pin-timing .pin-timing-retention, .pin-timing .pin-timing-empty { margin-top: 12px; }
+.pin-timing-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+.pin-timing-metrics div { padding: 10px; background: var(--field); border-radius: 6px; }
+.pin-timing-metrics dt { color: var(--muted); }
+.pin-timing-metrics dd { margin: 4px 0 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.pin-timing-chart {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  margin: 12px 0;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.pin-timing .pin-timing-comparison { margin: 12px 0; table-layout: fixed; }
+.pin-timing-comparison th:first-child { width: 46%; }
+.pin-timing-comparison td { font-weight: 700; font-variant-numeric: tabular-nums; }
+.pin-timing-trace {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  grid-template-rows: repeat(2, 28px);
+  row-gap: 0;
+}
+.pin-timing-trace > strong { grid-column: 1 / -1; grid-row: 1; }
+.pin-timing-trace:has(> strong) { grid-template-rows: auto repeat(2, 28px); }
+.pin-timing-trace > span { grid-column: 1; }
+.pin-timing-trace:has(> strong) .pin-timing-wave { grid-row: 2 / span 2; }
+.pin-timing-wave > span { display: grid; place-items: center; min-height: 100%; }
+.pin-timing-wave {
+  position: relative;
+  grid-area: 1 / 2 / span 2;
+  height: 100%;
+  overflow: hidden;
+  border-inline: 1px solid var(--line);
+  background: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 20%), var(--field);
+}
+.pin-timing-wave svg { display: block; width: 100%; height: 100%; }
+.pin-timing-wave path { fill: none; stroke: var(--heading); stroke-width: 2px; }
+.pin-timing-axis { grid-column: 2; display: flex; justify-content: space-between; gap: 8px; }
+.pin-timing details summary { display: list-item; min-height: 44px; padding: 12px 0; cursor: pointer; }
+.pin-timing table { width: 100%; text-align: start; border-collapse: collapse; }
+.pin-timing caption { text-align: start; color: var(--muted); }
+.pin-timing th, .pin-timing td { padding: 6px 8px; text-align: start; border-bottom: 1px solid var(--line); }
+.pin-timing-markers { margin: 12px 0; padding: 10px; min-width: 0; border: 1px solid var(--line); border-radius: 6px; }
+.pin-timing-markers p { margin: 6px 0 0; }
+.pin-timing-markers legend { padding: 0 4px; font-weight: 700; }
+.pin-timing-markers > div { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.pin-timing-markers label { display: grid; gap: 4px; min-width: 0; }
+.pin-timing-markers select, .pin-timing-markers button { min-height: 44px; max-width: 100%; }
+.pin-timing-markers output { flex: 1 1 175px; padding: 8px 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.pin-timing-marker { position: absolute; top: 0; bottom: 0; border-left: 2px dashed var(--heading); transform: translateX(-1px); }
+.pin-timing-marker[data-marker="B"] { border-left-style: dotted; }
+.pin-timing-delay label { min-width: 0; font-weight: 700; }
+.pin-timing-delay select { max-width: 100%; }
+
+.mission-step.compiled-preview button, .mission-step.pin-timing button, .mission-step.quick-preview button { justify-self: start; min-height: 44px; }
+.test-simulator-exercise { min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+.test-simulator-exercise summary { min-height: 44px; padding: 12px 16px; color: var(--heading); font-weight: 700; cursor: pointer; }
+.test-simulator-exercise > div { padding: 0 16px 12px; }
+.test-simulator-exercise p { margin: 0; color: var(--muted); }
+.test-simulator-exercise ol { margin: 8px 0 0; padding-inline-start: 22px; }
+.test-simulator-exercise li + li { margin-top: 5px; }
+
+.pin-edge-run { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; margin-top: 12px; }
+.pin-edge-run label { display: grid; gap: 4px; }
+.pin-edge-run select, .pin-edge-run button { min-height: 44px; }
+.pin-edge-run output { flex: 1 1 220px; padding: 8px 0; color: var(--muted); }
+.buzzer-audio-toggle { min-height: 44px; max-width: 100%; margin-top: 8px; }
+.adc-breakpoint input { min-height: 44px; width: 8ch; }
+.divider-adjustment label { min-width: 0; max-width: 100%; }
+.divider-adjustment input { min-height: 44px; width: min(100%, 14ch); }
+.divider-adjustment select { max-width: 100%; }
+.divider-adjustment button[aria-disabled="true"] { opacity: .62; cursor: not-allowed; }
+.adc-breakpoint button[aria-disabled="true"] { opacity: .62; cursor: not-allowed; }
+.serial-breakpoint input { min-height: 44px; width: min(100%, 22ch); }
+.serial-breakpoint .pin-edge-run > label { max-width: 100%; }
+.serial-breakpoint output { overflow-wrap: anywhere; }
+.serial-breakpoint button[aria-disabled="true"] { opacity: .62; cursor: not-allowed; }
+.virtual-serial-input label { min-width: 0; max-width: 100%; }
+.virtual-serial-input input { min-height: 44px; width: min(100%, 24ch); }
+.virtual-serial-input output { flex-basis: 100%; overflow-wrap: anywhere; }
+.virtual-serial-input button[aria-disabled="true"] { opacity: .62; cursor: not-allowed; }
+.pin-timing-history button[aria-disabled="true"] { opacity: .62; cursor: not-allowed; }
+.pin-timing-history p { flex: 1 1 165px; }
+
+.scheduled-button-press { display: flex; align-items: end; flex-wrap: wrap; gap: 6px 10px; }
+.scheduled-button-press label { display: grid; gap: 4px; }
+.scheduled-button-press select, .scheduled-button-press button { min-height: 44px; }
+.scheduled-button-press output { flex: 1 1 100%; }
+.scheduled-analog-change summary { cursor: pointer; min-height: 44px; padding-block: 12px; }
+.scheduled-analog-change input { min-height: 44px; width: 8ch; }
+.scheduled-analog-change button[aria-disabled="true"] { opacity: .62; cursor: not-allowed; }

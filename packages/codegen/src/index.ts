@@ -8,6 +8,7 @@ import type {
   ProgramStep,
   ProjectDocument
 } from "@abl/block-schema";
+import { componentProgramPin } from "@abl/block-schema";
 
 export type GeneratedSketch = {
   code: string;
@@ -18,11 +19,6 @@ export type GeneratedSketch = {
 function sanitizeIdentifier(value: string): string {
   const cleaned = value.replace(/[^a-zA-Z0-9_]/g, "_");
   return /^[a-zA-Z_]/.test(cleaned) ? cleaned : `component_${cleaned}`;
-}
-
-function sanitizePinForVariable(value: PinValue | undefined): string {
-  const literal = pinLiteral(value);
-  return sanitizeIdentifier(`pin_${literal}`);
 }
 
 function pinLiteral(value: PinValue | undefined): string {
@@ -40,7 +36,7 @@ function interpolate(template: string, component: ComponentInstance): string {
   const id = sanitizeIdentifier(component.id);
   return template
     .replaceAll("{{id}}", id)
-    .replace(/\{\{pins\.([a-zA-Z0-9_]+)\}\}/g, (_, pinName: string) => pinLiteral(component.pins[pinName]));
+    .replace(/\{\{pins\.([a-zA-Z0-9_]+)\}\}/g, (_, pinName: string) => pinLiteral(componentProgramPin(component, pinName)));
 }
 
 function unique(values: string[]): string[] {
@@ -76,7 +72,7 @@ function componentLookup(project: ProjectDocument, catalog: Catalog) {
   function pin(id: string | undefined, pinName = "signal"): string {
     if (!id) return "0";
     const instance = getInstance(id);
-    return pinLiteral(instance?.pins[pinName]);
+    return pinLiteral(instance && componentProgramPin(instance, pinName));
   }
 
   return { getInstance, getDefinition, pin, warnings };
@@ -100,11 +96,13 @@ function emitStep(step: ProgramStep, helpers: ReturnType<typeof componentLookup>
       return [`delay(${Math.max(0, Math.round(step.ms))});`];
     case "delay-microseconds":
       return [`delayMicroseconds(${Math.max(0, Math.round(step.us))});`];
+    case "serial-echo":
+      return ["while (Serial.available() > 0) {", "  Serial.write(Serial.read());", "}"];
     case "serial-print":
       return [step.newline === false ? `Serial.print(${stringLiteral(step.value)});` : `Serial.println(${stringLiteral(step.value)});`];
     case "read-analog-serial": {
       const component = step.componentId ? helpers.getInstance(step.componentId) : undefined;
-      const sourcePin = String(step.pin ?? component?.pins.signal ?? "0");
+      const sourcePin = step.pin ?? (component && componentProgramPin(component, "signal")) ?? "0";
       const label = step.label ?? component?.label ?? "analog";
       return [
         `Serial.print(${stringLiteral(`${label}: `)});`,
@@ -113,7 +111,7 @@ function emitStep(step: ProgramStep, helpers: ReturnType<typeof componentLookup>
     }
     case "read-digital-serial": {
       const component = step.componentId ? helpers.getInstance(step.componentId) : undefined;
-      const sourcePin = String(step.pin ?? component?.pins.signal ?? "0");
+      const sourcePin = step.pin ?? (component && componentProgramPin(component, "signal")) ?? "0";
       const label = step.label ?? component?.label ?? "digital";
       return [
         `Serial.print(${stringLiteral(`${label}: `)});`,
@@ -149,15 +147,12 @@ function emitStep(step: ProgramStep, helpers: ReturnType<typeof componentLookup>
     case "while-pin":
       return [`while (digitalRead(${pinLiteral(step.pin)}) == ${step.expectedValue}) {`, ...indent(emitSteps(step.body, helpers), 2), `}`];
     case "digital-toggle": {
-      const variable = sanitizePinForVariable(step.pin);
-      return [
-        `static bool ${variable} = false;`,
-        `${variable} = !${variable};`,
-        `digitalWrite(${pinLiteral(step.pin)}, ${variable} ? HIGH : LOW);`
-      ];
+      const pin = pinLiteral(step.pin);
+      return [`digitalWrite(${pin}, digitalRead(${pin}) == HIGH ? LOW : HIGH);`];
     }
     case "button-controls-led": {
-      const buttonPin = helpers.pin(step.buttonId);
+      const button = helpers.getInstance(step.buttonId);
+      const buttonPin = pinLiteral(button && componentProgramPin(button, "signal"));
       const ledPin = helpers.pin(step.ledId);
       return [
         `if (digitalRead(${buttonPin}) == LOW) {`,
@@ -170,11 +165,11 @@ function emitStep(step: ProgramStep, helpers: ReturnType<typeof componentLookup>
     case "potentiometer-controls-servo": {
       const potentiometer = helpers.getInstance(step.potentiometerId);
       const servo = helpers.getInstance(step.servoId);
-      return [
-        `int knobValue = analogRead(${pinLiteral(potentiometer?.pins.signal)});`,
+      return localScope([
+        `int knobValue = analogRead(${pinLiteral(potentiometer && componentProgramPin(potentiometer, "signal"))});`,
         `int servoAngle = map(knobValue, 0, 1023, 0, 180);`,
         `${sanitizeIdentifier(servo?.id ?? "servo")}.write(servoAngle);`
-      ];
+      ]);
     }
     case "servo-write": {
       const servo = helpers.getInstance(step.componentId);
@@ -215,32 +210,36 @@ function emitStep(step: ProgramStep, helpers: ReturnType<typeof componentLookup>
     }
     case "ultrasonic-serial": {
       const component = helpers.getInstance(step.componentId);
-      const trigger = pinLiteral(component?.pins.trigger);
-      const echo = pinLiteral(component?.pins.echo);
+      const trigger = pinLiteral(component && componentProgramPin(component, "trigger"));
+      const echo = pinLiteral(component && componentProgramPin(component, "echo"));
       const label = step.label ?? "distance_cm";
-      return [
+      return localScope([
         `digitalWrite(${trigger}, LOW);`,
         `delayMicroseconds(2);`,
         `digitalWrite(${trigger}, HIGH);`,
         `delayMicroseconds(10);`,
         `digitalWrite(${trigger}, LOW);`,
-        `long duration = pulseIn(${echo}, HIGH);`,
-        `float distanceCm = duration * 0.0343 / 2.0;`,
+        `unsigned long duration = pulseIn(${echo}, HIGH, 30000UL);`,
         `Serial.print(${stringLiteral(`${label}: `)});`,
-        `Serial.println(distanceCm);`
-      ];
+        `if (duration == 0) {`,
+        `  Serial.println("no echo");`,
+        `} else {`,
+        `  float distanceCm = duration * 0.0343 / 2.0;`,
+        `  Serial.println(distanceCm);`,
+        `}`
+      ]);
     }
     case "dht-serial": {
       const component = helpers.getInstance(step.componentId);
       const id = sanitizeIdentifier(component?.id ?? "dht");
-      return [
+      return localScope([
         `float humidity = ${id}.readHumidity();`,
         `float temperatureC = ${id}.readTemperature();`,
         `Serial.print("humidity: ");`,
         `Serial.print(humidity);`,
         `Serial.print(" temperature_c: ");`,
         `Serial.println(temperatureC);`
-      ];
+      ]);
     }
     case "lcd-print": {
       const component = helpers.getInstance(step.componentId);
@@ -267,11 +266,11 @@ function emitStep(step: ProgramStep, helpers: ReturnType<typeof componentLookup>
     }
     case "tone": {
       const component = helpers.getInstance(step.componentId);
-      return [`tone(${pinLiteral(component?.pins.signal)}, ${step.frequency}, ${step.duration ?? 250});`];
+      return [`tone(${pinLiteral(component && componentProgramPin(component, "signal"))}, ${step.frequency}, ${step.duration ?? 250});`];
     }
     case "tone-stop": {
       const component = helpers.getInstance(step.componentId);
-      return [`noTone(${pinLiteral(component?.pins.signal)});`];
+      return [`noTone(${pinLiteral(component && componentProgramPin(component, "signal"))});`];
     }
     case "relay-write":
       return [`digitalWrite(${helpers.pin(step.componentId)}, ${valueAsHighLow(step.value)});`];
@@ -288,6 +287,10 @@ function emitStep(step: ProgramStep, helpers: ReturnType<typeof componentLookup>
   }
 }
 
+function localScope(lines: string[]): string[] {
+  return ["{", ...indent(lines), "}"];
+}
+
 function emitSteps(steps: ProgramStep[], helpers: ReturnType<typeof componentLookup>): string[] {
   return steps.flatMap((step) => emitStep(step, helpers));
 }
@@ -298,6 +301,7 @@ function indent(lines: string[], spaces = 2): string[] {
 }
 
 const SERIAL_STEP_KINDS = new Set<ProgramStep["kind"]>([
+  "serial-echo",
   "serial-print",
   "read-analog-serial",
   "read-digital-serial",

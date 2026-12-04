@@ -24,6 +24,8 @@ export function describeProgramStep(step: ProgramStep): string {
       return `wait ${step.us} µs`;
     case "delay":
       return `wait ${step.ms} ms`;
+    case "serial-echo":
+      return "Echo incoming serial";
     case "serial-print":
       return `print ${JSON.stringify(step.value)}`;
     case "button-controls-led":

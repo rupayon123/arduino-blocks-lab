@@ -1,5 +1,5 @@
-import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { CheckCircle2, CircleDashed, Clipboard, ExternalLink, LoaderCircle, X } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { CheckCircle2, CircleDashed, Clipboard, ExternalLink, LoaderCircle, PlugZap, X } from "lucide-react";
 import {
   agentSetupDocsUrl,
   agentSetupPlatforms,
@@ -7,6 +7,7 @@ import {
   getAgentSetupSteps,
   type AgentSetupPlatform
 } from "./agentSetup";
+import { isolateModalBackground } from "./modalA11y";
 
 type Props = {
   variant?: "web" | "desktop";
@@ -23,6 +24,7 @@ type Props = {
     message: string;
   };
   onPrepareArduinoUno?: () => void | Promise<void>;
+  onCheckLocalHelper?: () => Promise<boolean>;
   onClose: () => void;
 };
 
@@ -42,26 +44,47 @@ export default function AgentSetupDialog({
   onCopy,
   desktopReadiness,
   onPrepareArduinoUno,
+  onCheckLocalHelper,
   onClose
 }: Props) {
   const dialogRef = useRef<HTMLElement | null>(null);
+  const scrimRef = useRef<HTMLDivElement | null>(null);
   const selectedTabRef = useRef<HTMLButtonElement | null>(null);
   const desktopActionRef = useRef<HTMLButtonElement | null>(null);
+  const helperCheckPending = useRef(false);
+  const [helperCheck, setHelperCheck] = useState<"idle" | "checking" | "offline">("idle");
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const steps = getAgentSetupSteps(selectedPlatform);
   const script = createAgentSetupScript(selectedPlatform);
+
+  async function checkLocalHelper() {
+    if (!onCheckLocalHelper || helperCheckPending.current) return;
+    helperCheckPending.current = true;
+    setHelperCheck("checking");
+    try {
+      setHelperCheck(await onCheckLocalHelper() ? "idle" : "offline");
+    } catch {
+      setHelperCheck("offline");
+    } finally {
+      helperCheckPending.current = false;
+    }
+  }
 
   useEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const previousOverflow = document.body.style.overflow;
+    const restoreBackground = isolateModalBackground(scrimRef.current);
     document.body.style.overflow = "hidden";
     if (variant === "desktop") desktopActionRef.current?.focus();
     else selectedTabRef.current?.focus();
+    if (!dialogRef.current?.contains(document.activeElement)) dialogRef.current?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key !== "Tab") return;
@@ -93,9 +116,10 @@ export default function AgentSetupDialog({
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = previousOverflow;
+      restoreBackground();
       previousFocus?.focus();
     };
-  }, [onClose, variant]);
+  }, [variant]);
 
   function handleTabKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
     let nextIndex: number | undefined;
@@ -122,6 +146,14 @@ export default function AgentSetupDialog({
       message: "Checking desktop hardware support."
     };
     const ready = readiness.agentReady && readiness.cliReady && readiness.coreReady && readiness.librariesReady;
+    const helperOffline = !readiness.agentReady || helperCheck === "checking";
+    const statusMessage = helperOffline
+      ? helperCheck === "checking" ? "Checking the local helper…"
+        : helperCheck === "offline" ? "The local helper is still offline." : ""
+      : readiness.message;
+    const statusTone = helperOffline
+      ? helperCheck === "offline" ? "error" : "pending"
+      : ready ? "ready" : readiness.message.toLocaleLowerCase().includes("failed") ? "error" : "pending";
     const statuses = [
       {
         id: "helper",
@@ -138,7 +170,7 @@ export default function AgentSetupDialog({
       {
         id: "core",
         label: "Arduino Uno compiler",
-        detail: readiness.coreReady ? "arduino:avr@1.8.8 was proved by the compiler." : "The app will download and verify arduino:avr@1.8.8.",
+        detail: readiness.coreReady ? "arduino:avr@1.8.8 was proved by the compiler." : "The app can prepare arduino:avr@1.8.8 and verify the compiler.",
         ready: readiness.coreReady
       },
       {
@@ -150,7 +182,7 @@ export default function AgentSetupDialog({
     ];
 
     return (
-      <div className="modal-scrim" role="presentation" onMouseDown={onClose}>
+      <div ref={scrimRef} className="modal-scrim" role="presentation" onMouseDown={onClose}>
         <section
           ref={dialogRef}
           className="agent-setup-modal desktop-arduino-setup"
@@ -165,11 +197,12 @@ export default function AgentSetupDialog({
             <X size={24} aria-hidden="true" />
           </button>
           <span className="modal-kicker">Desktop hardware</span>
-          <h2 id="agent-setup-title">Prepare Arduino Uno support</h2>
+          <h2 id="agent-setup-title">{helperOffline ? "Local helper offline" : "Prepare Arduino Uno support"}</h2>
           <p id="agent-setup-description">
-            No Terminal, Node.js, or repository clone is needed. The app will prepare the exact Uno compiler and this project's libraries through its secure local helper.
+            {helperOffline ? "The local helper connects the app to the Uno compiler and USB boards. Quick Preview and sketch export are available offline."
+              : "No Terminal, Node.js, or repository clone is needed. The app can prepare the Uno compiler and this project’s libraries through its local helper."}
           </p>
-          <div className="desktop-setup-statuses" aria-label="Arduino Uno setup checks">
+          {!helperOffline && <div className="desktop-setup-statuses" aria-label="Arduino Uno setup checks">
             {statuses.map((status) => (
               <div className={`desktop-setup-status ${status.ready ? "ready" : "pending"}`} key={status.id}>
                 {status.ready ? <CheckCircle2 size={19} aria-hidden="true" /> : <CircleDashed size={19} aria-hidden="true" />}
@@ -179,22 +212,29 @@ export default function AgentSetupDialog({
                 </span>
               </div>
             ))}
-          </div>
-          <div className={`desktop-setup-result ${ready ? "ready" : readiness.message.toLocaleLowerCase().includes("failed") ? "error" : "pending"}`} role="status" aria-live="polite" aria-atomic="true">
-            {readiness.message}
+          </div>}
+          <div className={statusMessage ? `desktop-setup-result ${statusTone}` : undefined}
+            role="status" aria-live="polite" aria-atomic="true">
+            {statusMessage}
           </div>
           <button
             ref={desktopActionRef}
             className="desktop-setup-primary"
             type="button"
-            disabled={readiness.busy || ready || !readiness.agentReady || !readiness.cliReady || !onPrepareArduinoUno}
-            onClick={() => void onPrepareArduinoUno?.()}
+            disabled={helperOffline ? !onCheckLocalHelper : readiness.busy || ready || !readiness.cliReady || !onPrepareArduinoUno}
+            aria-disabled={helperCheck === "checking" || undefined}
+            onClick={helperOffline ? () => void checkLocalHelper() : () => void onPrepareArduinoUno?.()}
           >
-            {readiness.busy ? <LoaderCircle className="spin" size={18} aria-hidden="true" /> : <CheckCircle2 size={18} aria-hidden="true" />}
-            {ready ? "Arduino Uno support ready" : readiness.busy ? "Preparing Arduino Uno…" : "Prepare Arduino Uno support"}
+            {helperCheck === "checking" || readiness.busy
+              ? <LoaderCircle className="spin" size={18} aria-hidden="true" />
+              : helperOffline ? <PlugZap size={18} aria-hidden="true" /> : <CheckCircle2 size={18} aria-hidden="true" />}
+            {helperOffline ? "Check local helper"
+              : ready ? "Arduino Uno support ready" : readiness.busy ? "Preparing Arduino Uno…" : "Prepare Arduino Uno support"}
           </button>
           <p className="desktop-setup-footnote">
-            An internet connection is needed once to download the official Arduino AVR core and any missing project libraries. On Apple Silicon, macOS may separately ask to install Rosetta for Arduino's Intel AVR compiler. Virtual simulation remains available if hardware setup is interrupted.
+            {helperOffline
+              ? <>On Mac, open <strong>Arduino Blocks Lab → Hardware Setup Status…</strong> for details. If you’re using the classroom kit, save your project, quit, and reopen with <strong>Start Arduino Blocks Lab.command</strong>.</>
+              : "The Mac classroom kit includes the native Uno compiler and its reference libraries. Downloading missing cores or project libraries may require internet access."}
           </p>
         </section>
       </div>
@@ -202,7 +242,7 @@ export default function AgentSetupDialog({
   }
 
   return (
-    <div className="modal-scrim" role="presentation" onMouseDown={onClose}>
+    <div ref={scrimRef} className="modal-scrim" role="presentation" onMouseDown={onClose}>
       <section
         ref={dialogRef}
         className="agent-setup-modal"

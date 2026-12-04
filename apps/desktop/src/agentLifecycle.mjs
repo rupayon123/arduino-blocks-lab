@@ -12,8 +12,10 @@ export const AGENT_HEALTH_CONTRACT_VERSION = 1;
 export const BUNDLED_ARDUINO_CLI_VERSION = "1.5.1";
 export const BUNDLED_ARDUINO_CLI_COMMIT = "01f3d4f2b";
 export const BUNDLED_ARDUINO_UNO_PROFILE = "arduino-cli-1.5.1/arduino-avr-1.8.8";
+const NATIVE_UNO_TOOLCHAIN_PROFILE = "arduino-cli-1.5.1/arduino-avr-1.8.8/native-avr-gcc-15.1.0-ctags-5.8-arduino11";
 const DEFAULT_START_TIMEOUT_MS = 12_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
+const COMPILER_DIAGNOSTIC_TIMEOUT_MS = 75_000;
 
 function assertAgentPort(port) {
   if (!Number.isInteger(port) || port < 1024 || port > 65535) {
@@ -194,7 +196,7 @@ async function pairedRpc(baseUrl, token, method, fetchImpl) {
       "X-ABL-Session": token
     },
     body: JSON.stringify({ method, params: {} })
-  });
+  }, method === "compiler.describe" ? COMPILER_DIAGNOSTIC_TIMEOUT_MS : DEFAULT_REQUEST_TIMEOUT_MS);
 }
 
 function portFromBaseUrl(baseUrl) {
@@ -212,6 +214,7 @@ export async function collectAgentDiagnostics({
   expectedPort,
   expectedCliPath,
   exactBundledCli = false,
+  verifyCompiler = true,
   fetchImpl = fetch
 } = {}) {
   let port;
@@ -283,13 +286,26 @@ export async function collectAgentDiagnostics({
       }
     }
 
+    if (!verifyCompiler) {
+      return {
+        agentReady: true,
+        cliReady: true,
+        compilerReady: false,
+        compilerDeferred: true,
+        cliPath: status?.data?.cli,
+        cliVersion: status?.data?.version
+      };
+    }
+
     try {
       const compiler = await pairedRpc(baseUrl, token, "compiler.describe", fetchImpl);
       const exactUnoTarget = Array.isArray(compiler?.data?.targets)
         ? compiler.data.targets.find(
             (target) =>
               target?.fqbn === "arduino:avr:uno" &&
-              target?.toolchainProfile === BUNDLED_ARDUINO_UNO_PROFILE
+              (target?.toolchainProfile === BUNDLED_ARDUINO_UNO_PROFILE ||
+                (target?.toolchainProfile === NATIVE_UNO_TOOLCHAIN_PROFILE &&
+                  target?.compiler === "avr-g++" && target?.compilerVersion === "15.1.0"))
           )
         : undefined;
       if (!exactUnoTarget) {
@@ -360,19 +376,19 @@ export function describeHardwareReadiness(diagnostics) {
       title: "Uno toolchain setup is needed",
       message: "Arduino CLI was found, but the exact Uno compiler profile is not ready yet.",
       detail: [
-        "Open the Board panel to prepare the Arduino AVR core and required project libraries, then run Hardware Setup Status again.",
-        "On Apple Silicon, macOS may separately request Rosetta for Arduino's official Intel AVR compiler; readiness stays blocked until the compiler answers.",
+        "Open Hardware setup in Test or Upload to check the Arduino AVR core and project libraries. Then run Hardware Setup Status again.",
+        "The stock Uno compiler is Intel-only. On Apple Silicon, use the native profile or Rosetta where macOS supports it.",
         diagnostics.compilerError ? `Diagnostic: ${diagnostics.compilerError}` : undefined
       ].filter(Boolean).join("\n\n")
     };
   }
   return {
     kind: "ready",
-    title: "Arduino hardware tools are ready",
-    message: "The desktop helper, Arduino CLI, and exact Uno compiler profile all answered successfully.",
+    title: "Uno compiler ready",
+    message: "Compiled firmware is available in Test. For a physical transfer, check the upload tool and USB board in Upload.",
     detail: diagnostics.toolchainProfile
-      ? `Verified profile: ${diagnostics.toolchainProfile}`
-      : "Connect an Arduino Uno by USB when you are ready to compile and upload."
+      ? `Verified compiler profile: ${diagnostics.toolchainProfile}`
+      : "Open Test to compile and run the virtual Uno."
   };
 }
 
@@ -422,6 +438,7 @@ export async function startLocalAgent({
   env = process.env,
   fetchImpl = fetch,
   discoverCli,
+  verifyCompiler = true,
   importModule = (url) => import(url),
   wait = defaultWait,
   startTimeoutMs = DEFAULT_START_TIMEOUT_MS
@@ -451,6 +468,7 @@ export async function startLocalAgent({
       expectedPort: port,
       expectedCliPath: packagedCliPath,
       exactBundledCli: isPackaged === true,
+      verifyCompiler,
       fetchImpl
     });
     if (isPackaged && !diagnostics.cliReady) {
@@ -519,6 +537,7 @@ export async function startLocalAgent({
       expectedPort: port,
       expectedCliPath: packagedCliPath,
       exactBundledCli: isPackaged === true,
+      verifyCompiler,
       fetchImpl
     });
     return {

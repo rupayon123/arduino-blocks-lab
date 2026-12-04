@@ -1,8 +1,11 @@
 import type { CircuitEndpoint, CircuitNet, ProjectDocument } from "@abl/block-schema";
+import { catalog, starterProjects } from "@abl/catalog";
+import { generateSketch } from "@abl/codegen";
 import { describe, expect, it } from "vitest";
 import {
   addCircuitComponent,
   addCircuitWire,
+  circuitHistoryForProject,
   clampCircuitComponentPlacement,
   commitCircuitHistory,
   createCircuitHistory,
@@ -16,9 +19,54 @@ import {
   rotateCircuitComponent,
   selectCircuitComponent,
   selectCircuitWire,
+  simulationWiringTopology,
   undoCircuitHistory,
   updateCircuitWire
 } from "./circuitDocument";
+import { parseStoredProject, serializeProject } from "./projectStorage";
+
+it.each([
+  ["button", "signal", starterProjects.buttonLed, "button-input-wire"],
+  ["potentiometer", "signal", starterProjects.servoKnob, "servo-knob-wiper-wire"],
+  ["servo", "signal", starterProjects.servoKnob, "servo-knob-signal-wire"],
+  ["neopixel-strip", "signal", starterProjects.neopixelAnimation, "neopixel-data-wire"],
+  ["buzzer", "signal", starterProjects.toneTiming, "tone-signal-wire"],
+  ["dht22", "signal", starterProjects.dhtDisplay, "weather-dht-signal-wire"],
+  ["ultrasonic-hcsr04", "trigger", starterProjects.ultrasonicDistance, "ultrasonic-trigger-wire"],
+  ["ultrasonic-hcsr04", "echo", starterProjects.ultrasonicDistance, "ultrasonic-echo-wire"]
+] as const)("keeps the %s program pin after removing %s wiring and reopening", (componentId, terminal, wired, wire) => {
+  const expected = generateSketch(wired, catalog).code;
+  const open = deleteCircuitWire(wired, wire);
+  const component = open.components.find((part) => part.componentId === componentId)!;
+  expect(component.pins[terminal]).toBe("NC");
+  expect(generateSketch(open, catalog).code).toBe(expected);
+
+  const reopened = parseStoredProject(serializeProject(open))!;
+  expect(reopened.connections?.some(({ componentId, pin }) => componentId === component.id && pin === terminal)).toBe(false);
+  expect(generateSketch(reopened, catalog).code).toBe(expected);
+});
+
+it("detects an added board terminal after the existing primary pin without treating a reroute as a topology change", () => {
+  const starter = starterProjects.toneTiming;
+  const branched = addCircuitWire(starter, {
+    netId: "tone-signal",
+    wireId: "tone-extra-branch",
+    color: "#2563eb",
+    controlPoints: [],
+    fromEndpoint: { kind: "board-pin", id: "tone-d8", boardId: starter.boardId, pin: "8" },
+    toEndpoint: { kind: "board-pin", id: "tone-d9", boardId: starter.boardId, pin: "9" }
+  });
+  const wired = deleteCircuitWire(branched, "tone-extra-branch");
+  const original = simulationWiringTopology(wired.nets);
+  const rerouted = updateCircuitWire(wired, "tone-signal-wire", {
+    color: "#2563eb", controlPoints: [{ x: 24, y: 32 }]
+  });
+  expect(simulationWiringTopology(rerouted.nets)).toEqual(original);
+  expect(branched.components).toEqual(wired.components);
+  expect(branched.connections).toEqual(wired.connections);
+  expect(generateSketch(branched, catalog).code).toBe(generateSketch(wired, catalog).code);
+  expect(simulationWiringTopology(branched.nets)).not.toEqual(original);
+});
 
 function projectFixture(): ProjectDocument {
   return {
@@ -534,6 +582,23 @@ describe("circuit net and wire operations", () => {
 });
 
 describe("bounded circuit history", () => {
+  it("preserves undo and redo through simulator snapshots and clears them for a new project", () => {
+    const original = projectFixture();
+    const edited = moveCircuitComponent(original, "led_1", { x: 50, y: 50 });
+    const history = commitCircuitHistory(createCircuitHistory(original, 3), edited);
+    const paused = { ...edited, simulationState: { running: false, serialLog: ["LED on"] } };
+    const undone = undoCircuitHistory(circuitHistoryForProject(history, paused));
+    expect(undone.present).toBe(original);
+
+    const reset = { ...original, simulationState: { stepIndex: 0, serialLog: [] } };
+    const redone = redoCircuitHistory(circuitHistoryForProject(undone, reset));
+    expect(redone.present).toBe(paused);
+    expect(redone.past.at(-1)).toBe(reset);
+
+    const replacement = { ...paused, program: [] };
+    expect(circuitHistoryForProject(redone, replacement)).toEqual(createCircuitHistory(replacement, 3));
+  });
+
   it("undoes and redoes committed circuit documents", () => {
     const first = projectFixture();
     const second = moveCircuitComponent(first, "led_1", { x: 50, y: 50 });

@@ -7,8 +7,7 @@ this local agent and a verified native ARM64 Arduino CLI 1.5.1. Desktop users do
 not need to clone the repository, install Node.js or npm packages, or keep a
 Terminal window open. Choose **Prepare Arduino Uno support** in the app to
 install the exact AVR core and current project's libraries, then let
-`compiler.describe` prove them. The first launch reports readiness in a native
-dialog, and **Arduino Blocks Lab → Hardware Setup Status…** reruns it.
+`compiler.describe` prove them. First launch opens the workspace for Quick Preview. **Arduino Blocks Lab → Hardware Setup Status…** runs the full native diagnostic when you need it.
 
 The simplest path after cloning this repo is:
 
@@ -22,7 +21,7 @@ You can confirm the whole local path with:
 npm run agent:preflight
 ```
 
-If the preflight returns `READY_FOR_REAL_UPLOAD_TEST=1`, your machine is ready for the first real upload.
+The preflight checks that the helper can build a Uno setup sketch, start AVRDUDE, and identify a recognized Uno on a serial port. When it prints `READY_FOR_REAL_UPLOAD_TEST=1`, continue with sketch compilation, firmware verification, and local upload approval in the app.
 
 The launcher installs missing workspace packages on first run, checks whether Arduino CLI is available, and starts the localhost helper. Keep that terminal open while using the public web app. You can also open `http://127.0.0.1:47631/` to see the local helper status page.
 
@@ -70,13 +69,40 @@ Boards Manager package indexes must use HTTPS URLs. Credentialed URLs and obviou
 
 ### Compiled firmware for simulation
 
-The compiled-simulation path is separate from the legacy `sketch.compile` and `sketch.upload` calls. A paired browser first calls `compiler.describe` with no parameters. The response is contract `1.0.0` capability metadata containing the installed Arduino Uno toolchain profile, compiler identity/version, and exact versions of libraries Arduino CLI would select for that FQBN. The agent obtains the compiler identity from Arduino CLI's expanded build properties in a private probe sketch, without building or retaining firmware. For the measured workspace, the profile is:
+The compiled-simulation path is separate from the legacy `sketch.compile` and `sketch.upload` calls. A paired browser first calls `compiler.describe` with no parameters. The response is contract `1.0.0` capability metadata containing the installed Arduino Uno toolchain profile, compiler identity/version, and exact versions of libraries Arduino CLI would select for that FQBN. The agent builds a private probe sketch to check the compiler and reads its identity from the build properties. It removes the temporary build files when the check ends. For the measured workspace, the profile is:
 
 ```text
 arduino-cli-1.5.1/arduino-avr-1.8.8
 ```
 
 Callers must use the value returned by `compiler.describe`; they must not assume the measured example is installed on another computer. A library can be sent only as a `{ name, version }` pair copied from the described capability set. The empty library list is valid for sketches such as Blink. Unversioned project library names are not silently resolved or installed by this path.
+
+#### Apple Silicon native Uno pilot
+
+The helper can use the staged native AVR GCC 15.1.0 and Arduino Ctags 5.8-arduino11 for local evaluation on an arm64 Mac. Set both helper environment variables before starting the agent:
+
+- `ABL_NATIVE_UNO_GCC_BIN` is the absolute path to the staged AVR toolchain's `bin` directory.
+- `ABL_NATIVE_UNO_CTAGS_DIR` is the absolute path to the directory containing the pinned native `ctags` executable.
+
+Use Arduino CLI 1.5.1, commit `01f3d4f2b`, and the Arduino AVR core 1.8.8 with local Arduino data, downloads, and sketchbook directories for the pilot. The helper validates the exact staged GCC driver and Ctags SHA-256 values and reads GCC's version from the driver. The rest of the staged AVR distribution, including its compiler passes and binutils, must come from the same local toolchain. The helper applies its own overrides to the readiness probe and sketch compile. The browser sends the discovered profile, `arduino-cli-1.5.1/arduino-avr-1.8.8/native-avr-gcc-15.1.0-ctags-5.8-arduino11`, and caches its HEX separately from stock artifacts.
+
+Leave both variables unset for the default Arduino CLI toolchain. The pilot requires an existing staged toolchain.
+
+For the native exact-artifact Uno upload path, also set `ABL_NATIVE_UNO_AVRDUDE_ROOT` to an absolute local directory with this layout:
+
+```text
+bin/avrdude
+etc/avrdude.conf
+lib/libavrdude.5.dylib
+lib/libhidapi.0.dylib
+lib/libftdi1.2.dylib
+lib/libusb-1.0.0.dylib
+lib/libusb-0.1.4.dylib
+```
+
+Use the original verified AVRDUDE 8.3 arm64 pilot bytes and matching configuration and dylibs. Stage the files themselves, with an executable mode on `bin/avrdude`. The helper pins all seven SHA-256 values. The helper supplies its own library lookup path to this child process. A native artifact requires this uploader configuration and receives the same local approval for the exact HEX and serial port before the programmer can open that device. Immediately before launch, the helper checks that the selected `/dev/cu.*` or `/dev/tty.*` path is still a character device. Manual selection of a local unidentified serial device remains available. The stock path continues to use Arduino CLI.
+
+For preflight integration, `agent.status` reports `unoUploader.kind` as `native-avrdude`, with `version` and `integrity` (`verified`, `invalid`, or `unconfigured`) when a native Uno compiler is configured. The paired response also reports `startup` (`ready`, `failed`, or `not-checked`). Startup is a bounded `--version` invocation with no port or operation. Preflight and Upload use these native fields for the native profile. The stock profile continues to check the Arduino CLI uploader.
 
 The seven golden projects currently pin these Arduino Library Manager identities:
 

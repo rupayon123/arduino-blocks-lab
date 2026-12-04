@@ -69,14 +69,20 @@ The manifest records the official pre-signing executable digest; package smoke
 separately verifies the signed executable's ARM64 architecture, reported version
 and commit, signature, license, source archive, and complete app seal.
 
+## Blockly editor media
+
+The editor ships unmodified Blockly 12.5.1 sprites, icons, cursors, and audio
+from the npm package’s `media/` directory. The upstream license accompanies
+those assets at `blockly-media/LICENSE` in both renderer distributions.
+
 ## Bundled desktop renderer runtime
 
 The desktop distribution contains the production web renderer and simulation
-workers, including React, React DOM, Blockly, Monaco, the Monaco React adapter,
-Lucide, Wokwi Elements, AVR8js, JSZip, and the transitive runtime packages
-selected by the production Vite/Rollup build. Their exact names, resolved
-versions, declared licenses, selection provenance, and complete top-level
-license/notice texts are in
+workers, including React, React DOM, Blockly, the Blockly keyboard-navigation
+plugin, Monaco, the Monaco React adapter, Lucide, Wokwi Elements, AVR8js,
+JSZip, and the transitive runtime packages selected by the production
+Vite/Rollup build. Their exact names, resolved versions, declared licenses,
+selection provenance, and complete top-level license/notice texts are in
 `Contents/Resources/renderer-licenses/THIRD_PARTY_LICENSES.renderer.txt`.
 The adjacent `renderer-license-manifest.json` binds that inventory to its byte
 length and SHA-256. This renderer inventory does not include Electron, the

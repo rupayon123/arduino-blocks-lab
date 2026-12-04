@@ -137,13 +137,18 @@ const compilerLibrariesSchema = z
       names.add(normalized);
     }
   });
+export const NATIVE_UNO_TOOLCHAIN_PROFILE = "arduino-cli-1.5.1/arduino-avr-1.8.8/native-avr-gcc-15.1.0-ctags-5.8-arduino11";
+export const NATIVE_UNO_COMPILER_VERSION = "15.1.0";
+export const STOCK_TOOLCHAIN_PROFILE_PATTERN =
+  /^arduino-cli-([0-9]+(?:\.[0-9]+){1,2}(?:[-+][0-9A-Za-z.-]+)?)\/arduino-avr-([0-9]+(?:\.[0-9]+){1,2}(?:[-+][0-9A-Za-z.-]+)?)$/u;
+
 const toolchainProfileSchema = z
   .string()
   .min(1)
   .max(160)
-  .regex(
-    /^arduino-cli-[0-9]+(?:\.[0-9]+){1,2}(?:[-+][0-9A-Za-z.-]+)?\/arduino-avr-[0-9]+(?:\.[0-9]+){1,2}(?:[-+][0-9A-Za-z.-]+)?$/u,
-    "Toolchain profile must pin Arduino CLI and Arduino AVR core versions."
+  .refine(
+    (profile) => profile === NATIVE_UNO_TOOLCHAIN_PROFILE || STOCK_TOOLCHAIN_PROFILE_PATTERN.test(profile),
+    "Toolchain profile must pin Arduino CLI, AVR core, and any native tool overrides."
   );
 
 const compilerToolSchema = z

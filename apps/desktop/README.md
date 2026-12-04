@@ -1,6 +1,6 @@
 # Arduino Blocks Lab desktop
 
-This workspace packages the production Arduino Blocks Lab workbench as a downloadable macOS ARM64 Electron app. It uses Electron 43 and Electron Forge 7 with the portable ZIP maker. A DMG maker is intentionally not included in this development build because its current transitive image parser has unresolved security advisories.
+This workspace packages the production Arduino Blocks Lab workbench as a downloadable macOS ARM64 Electron app. It uses Electron 43.4.1 and Electron Forge 8.0.0-alpha.10 with the portable ZIP maker. Forge 8 remains a prerelease, but it is the maintained upstream line that composes with the patched Electron Packager 20 and Electron Rebuild 4 APIs; the latest stable Forge 7 line still requires their vulnerable predecessor majors. A DMG maker is intentionally not included in this development build because its current transitive image parser has unresolved security advisories.
 
 The desktop app contains the same discoverable starters, blank-project path, generated Arduino C++, Circuit Studio, quick preview, and exact compiled Uno HEX simulator as the web build. It bundles both the renderer and the production localhost agent. The app starts that helper automatically, verifies it through `health`, `agent.status`, and `compiler.describe`, and closes the helper when the app quits. A repository clone, npm install, and separately running Terminal window are no longer required for the downloaded desktop app.
 
@@ -33,6 +33,22 @@ ignored `apps/desktop/renderer/` directory, generate its deterministic license
 inventory, and bundle the production agent and its npm dependency notices under
 `apps/desktop/generated/agent-runtime/`. Forge writes packaged apps and
 distributables under the ignored `apps/desktop/out/` directory.
+
+When the checkout volume has limited space, use a writable build volume for
+Forge's temporary files and output. Set both paths before running the usual
+command so the app can also be signed on that volume.
+
+```sh
+build_volume=/Volumes/ABLBuild
+mkdir -p "$build_volume/tmp" "$build_volume/out"
+TMPDIR="$build_volume/tmp" ABL_DESKTOP_ARTIFACT_DIR="$build_volume/out" npm run desktop:package
+npm run desktop:smoke -- "$build_volume/out/Arduino Blocks Lab-darwin-arm64"
+```
+
+`ABL_DESKTOP_ARTIFACT_DIR` accepts an absolute path. The project continues to
+generate the renderer, agent and toolchain resources in the checkout. A RAM
+disk can serve as the build volume. Copy the verified app to persistent
+storage before ejecting it.
 
 On macOS ARM64, `npm run desktop:make` creates:
 
@@ -95,14 +111,10 @@ in the dependency inventory.
 
 ## Arduino workflow
 
-The downloaded desktop app starts its local agent automatically. On first
-launch it shows a native hardware-readiness result. You can rerun the same
-diagnostics at any time with **Arduino Blocks Lab → Hardware Setup Status…**
-and open the local confirmation/status page with **Open Local Helper Status**.
+The downloaded desktop app starts and checks the identity of its local helper automatically. Build and Quick Preview open without waiting for a Uno compiler check. Compiled firmware checks the local toolchain when it needs a fresh build. Upload and Hardware setup can verify it explicitly. **Arduino Blocks Lab → Hardware Setup Status…** runs the native diagnostic, and **Open Local Helper Status** opens the verified helper's status page.
 
-The packaged resource is the first Arduino CLI candidate; explicit developer
-overrides and conventional installation paths remain fallbacks. From the Board
-panel or first-run setup, choose **Prepare Arduino Uno support**. The app updates
+The packaged app pins its helper to the bundled Arduino CLI. From the Board
+panel or Hardware setup, choose **Prepare Arduino Uno support**. The app updates
 the official package index, requests the exact AVR core and current project
 libraries, then calls `compiler.describe`. It shows ready only when that final
 proof reports `arduino-cli-1.5.1/arduino-avr-1.8.8` and every required library

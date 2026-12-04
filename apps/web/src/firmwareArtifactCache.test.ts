@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   COMPILER_CONTRACT_VERSION,
+  NATIVE_UNO_TOOLCHAIN_PROFILE,
   sha256Text,
   type FirmwareArtifact
 } from "./compilerAdapter";
@@ -103,6 +104,32 @@ describe("firmware artifact cache", () => {
     expect(firmwareArtifactCacheKey(artifact.manifest.sourceHash, fqbn, pinned)).not.toBe(
       firmwareArtifactCacheKey(artifact.manifest.sourceHash, fqbn, drifted)
     );
+  });
+
+  it("stores stock and native firmware separately and restores only the requested profile", async () => {
+    const storage = new MemoryCacheStorage();
+    let now = 0;
+    const cache = createFirmwareArtifactCache(storage, { now: () => ++now });
+    const source = "void setup() {}\nvoid loop() {}\n";
+    const stock = await artifactFor(source, "stock");
+    const native = await artifactFor(source, "native");
+    native.manifest.toolchainProfile = NATIVE_UNO_TOOLCHAIN_PROFILE;
+    native.manifest.compilerVersion = "15.1.0";
+
+    const input = { source, fqbn, libraries: [] };
+    const stockLookup = { ...input, toolchainProfile: stock.manifest.toolchainProfile };
+    const nativeLookup = { ...input, toolchainProfile: NATIVE_UNO_TOOLCHAIN_PROFILE };
+    await expect(cache.store(stockLookup, stock)).resolves.toBe(true);
+    await expect(cache.restore(nativeLookup)).resolves.toBeNull();
+    await expect(cache.store(nativeLookup, stock)).resolves.toBe(false);
+    await expect(cache.store(nativeLookup, native)).resolves.toBe(true);
+    expect(storage.records.size).toBe(2);
+    await expect(cache.restore(input)).resolves.toEqual(native);
+    await expect(cache.restore(stockLookup)).resolves.toEqual(stock);
+    await expect(cache.restore(nativeLookup)).resolves.toEqual(native);
+
+    native.manifest.compilerVersion = stock.manifest.compilerVersion;
+    await expect(cache.store(nativeLookup, native)).resolves.toBe(false);
   });
 
   it("refuses invalid or oversized artifacts and prunes the oldest entries", async () => {

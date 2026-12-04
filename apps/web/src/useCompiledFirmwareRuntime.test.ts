@@ -149,8 +149,33 @@ describe("compiled firmware runtime integration", () => {
     expect(runtime?.artifact).toEqual(artifact);
     expect(runtime?.diagnostics.artifactOrigin).toBe("cache");
 
-    act(() => runtime?.setInput({ kind: "component", componentId: "distance-sensor", key: "targetDistanceCm" }, 200));
+    const setDistance = client.setUltrasonicDistance.bind(client);
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    const first = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const second = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    client.setUltrasonicDistance = async (componentId, distanceCm) => {
+      const result = await setDistance(componentId, distanceCm);
+      await (distanceCm === 200 ? first : distanceCm === 201 ? second : undefined);
+      return {
+        ...result,
+        componentState: { ...result.componentState, [componentId]: { targetDistanceCm: distanceCm } }
+      };
+    };
+    const input = { kind: "component", componentId: "distance-sensor", key: "targetDistanceCm" } as const;
+
+    act(() => runtime?.setInput(input, 200));
+    act(() => runtime?.setInput(input, 201));
+    expect(runtime?.readPendingNumericInput(input)).toBe(201);
     await waitForAct(() => expect(ultrasonicInputs).toContainEqual(["distance-sensor", 200]));
+
+    await act(async () => releaseFirst());
+    await waitForAct(() => expect(runtime?.runtimeSnapshot?.componentState["distance-sensor"]?.targetDistanceCm).toBe(200));
+    expect(runtime?.readPendingNumericInput(input)).toBe(201);
+
+    await act(async () => releaseSecond());
+    await waitForAct(() => expect(runtime?.runtimeSnapshot?.componentState["distance-sensor"]?.targetDistanceCm).toBe(201));
+    expect(runtime?.readPendingNumericInput(input)).toBeUndefined();
     act(() => runtime?.setInput({ kind: "component", componentId: "weather-sensor", key: "temperatureC" }, 30));
     await waitForAct(() => expect(dhtInputs).toContainEqual(["weather-sensor", { temperatureC: 30 }]));
 
@@ -221,7 +246,10 @@ describe("compiled firmware runtime integration", () => {
     await waitForAct(() => expect(status).toBe("ready"));
 
     expect(restore.mock.invocationCallOrder[0]).toBeLessThan(adapter.compile.mock.invocationCallOrder[0]!);
-    expect(cache.store).toHaveBeenCalledWith({ source, fqbn, libraries: [] }, emittedArtifact);
+    expect(cache.store).toHaveBeenCalledWith(
+      { source, fqbn, libraries: [], toolchainProfile: compiled.manifest.toolchainProfile },
+      emittedArtifact
+    );
     expect(artifactOrigin).toBe("compiler");
     await act(async () => root.unmount());
   });
@@ -372,11 +400,18 @@ describe("compiled firmware runtime integration", () => {
 
     act(() => runtime?.step());
     await waitForAct(() => expect(pause).toHaveBeenCalledTimes(1));
+    expect(client.advanceMicroseconds).toHaveBeenNthCalledWith(1, 1_000);
     expect(runtime?.executionProof).toBeNull();
 
     advanceTimeUs = 1_000;
-    act(() => runtime?.step());
+    act(() => {
+      runtime?.step(100_001);
+      runtime?.step(0);
+      runtime?.step(10);
+    });
     await waitForAct(() => expect(runtime?.executionProof?.virtualTimeUs).toBe(1_000));
+    expect(client.advanceMicroseconds).toHaveBeenCalledTimes(2);
+    expect(client.advanceMicroseconds).toHaveBeenNthCalledWith(2, 10);
     expect(runtime?.executionProof).toMatchObject({
       artifactHash: await sha256Text(artifact.intelHex),
       artifactRequestId: artifact.requestId,
@@ -456,18 +491,33 @@ describe("compiled firmware runtime integration", () => {
     await act(async () => root.unmount());
   });
 
-  it("clears prior proof on a new artifact attempt and on a runtime error", async () => {
+  it("discards failed runs and restarts from the firmware cache with fresh proof", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const source = "void setup() {}\nvoid loop() {}\n";
     const artifact = await cachedArtifact(source);
     let shouldFail = false;
-    const client = {
+    const advancingClient = () => ({
       ...firmwareClient(),
       advanceMicroseconds: vi.fn(async () => {
         if (shouldFail) throw new Error("AVR advance failed");
         return { ...firmwareSnapshot(), virtualTimeUs: 1_000, cycles: 16_000 };
       })
+    } as unknown as FirmwareSimulationClient);
+    const failedClient = advancingClient();
+    let onFatal: ((error: Error) => void) | undefined;
+    const restartedClient = {
+      ...firmwareClient(),
+      onFatalError: vi.fn((listener: (error: Error) => void) => {
+        onFatal = listener;
+        return () => { onFatal = undefined; };
+      })
     } as unknown as FirmwareSimulationClient;
+    const createClient = vi.fn(async () => failedClient)
+      .mockResolvedValueOnce(advancingClient())
+      .mockResolvedValueOnce(failedClient)
+      .mockResolvedValueOnce(restartedClient);
+    const onError = vi.fn();
+    const describeCompiler = vi.fn<typeof import("./compilerAdapter").describeLocalAgentCompiler>();
     let runtime: ReturnType<typeof useCompiledFirmwareRuntime> | undefined;
 
     function Harness() {
@@ -481,12 +531,14 @@ describe("compiled firmware runtime integration", () => {
         speed: 1,
         lifecycle,
         onPersistSnapshot: vi.fn(),
+        onError,
+        describeCompiler,
         artifactCache: {
           restore: vi.fn(async () => artifact),
           store: vi.fn(async () => true),
           remove: vi.fn(async () => undefined)
         },
-        createClient: vi.fn(async () => client)
+        createClient
       });
       useEffect(() => {
         runtime = value;
@@ -510,7 +562,26 @@ describe("compiled firmware runtime integration", () => {
     shouldFail = true;
     act(() => runtime?.step());
     await waitForAct(() => expect(runtime?.diagnostics.status).toBe("error"));
+    expect(runtime?.diagnostics).toEqual({
+      status: "error", runtimeInterrupted: true, virtualTimeUs: 0, error: "AVR advance failed"
+    });
+    expect(runtime?.artifact).toBeNull();
+    expect(runtime?.runtimeSnapshot).toBeNull();
     expect(runtime?.executionProof).toBeNull();
+    expect(failedClient.dispose).toHaveBeenCalledOnce();
+
+    await act(async () => runtime?.prepare());
+    expect(runtime?.diagnostics).toMatchObject({ status: "ready", artifactOrigin: "cache" });
+    expect(runtime?.artifact).toBe(artifact);
+    expect(runtime?.executionProof).toBeNull();
+    expect(describeCompiler).not.toHaveBeenCalled();
+    expect(onFatal).toBeTypeOf("function");
+    act(() => onFatal?.(new Error("Idle AVR worker stopped")));
+    expect(runtime?.diagnostics).toMatchObject({ status: "error", runtimeInterrupted: true, error: "Idle AVR worker stopped" });
+    expect(runtime?.runtimeSnapshot).toBeNull();
+    expect(restartedClient.dispose).toHaveBeenCalledOnce();
+    expect(onFatal).toBeUndefined();
+    expect(onError).toHaveBeenCalledTimes(2);
     await act(async () => root.unmount());
   });
 });
@@ -632,6 +703,7 @@ function firmwareClient(
     pause: async () => snapshot,
     advanceMicroseconds: async () => snapshot,
     reset: options.reset ?? (async () => snapshot),
+    onFatalError: () => () => undefined,
     dispose: vi.fn(async () => undefined)
   } as unknown as FirmwareSimulationClient;
 }

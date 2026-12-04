@@ -25,7 +25,11 @@ describe("BlocklyWorkspace mobile toolbox", () => {
 
     expect(html).toContain('class="blockly-toolbox-toggle"');
     expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain("Add blocks");
+    expect(html).toContain("Show block menu");
+    expect(html).toContain("Find blocks");
+    expect(html).toContain('aria-label="Fit all blocks"');
+    expect(html).toContain("Keyboard help");
+    expect(html).toContain('id="shortcuts"');
   });
 
   it("keeps the toolbox open by default on a wide screen", () => {

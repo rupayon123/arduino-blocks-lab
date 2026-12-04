@@ -4,6 +4,7 @@ const PRECACHE_ASSET_PATHS = /*__ABL_PRECACHE_ASSETS__*/ [];
 const CACHE_NAME = `${CACHE_PREFIX}${PRECACHE_REVISION}`;
 const scopeUrl = new URL(self.registration.scope);
 const shellUrl = new URL("./", scopeUrl).toString();
+const indexPath = new URL("index.html", scopeUrl).pathname;
 
 function hasDirective(value, directive) {
   return value
@@ -112,7 +113,8 @@ async function precacheApplication() {
 }
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(precacheApplication().then(() => self.skipWaiting()));
+  // Keep the active worker and its lazy assets available to open tabs.
+  event.waitUntil(precacheApplication());
 });
 
 self.addEventListener("activate", (event) => {
@@ -124,8 +126,15 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-async function navigationNetworkFirst(request) {
+async function navigationResponse(request) {
   const cache = await caches.open(CACHE_NAME);
+  const pathname = new URL(request.url).pathname;
+  if (pathname === scopeUrl.pathname || pathname === indexPath) {
+    // A waiting build may already be live on the server. Use the shell whose
+    // dependencies are precached by the worker controlling this navigation.
+    const installedShell = await cache.match(shellUrl);
+    if (installedShell) return installedShell;
+  }
   try {
     return await fetch(request, { redirect: "error" });
   } catch {
@@ -135,7 +144,12 @@ async function navigationNetworkFirst(request) {
 
 async function assetCacheFirst(request) {
   const cache = await caches.open(CACHE_NAME);
-  const cached = await cache.match(request);
+  const isInjectedAsset = injectedPrecacheUrls().includes(request.url);
+  // Vite serves crossorigin build assets with `Vary: Origin`, while the worker's
+  // install fetch has no page Origin header. The URL is an exact, validated
+  // member of this immutable build manifest, so that header difference must not
+  // strand an otherwise complete offline install.
+  const cached = isInjectedAsset ? await cache.match(request, { ignoreVary: true }) : await cache.match(request);
   if (cached) return cached;
 
   const response = await fetch(request, { redirect: "error" });
@@ -148,7 +162,7 @@ self.addEventListener("fetch", (event) => {
   if (!isSameOriginSafeGet(request)) return;
 
   if (request.mode === "navigate") {
-    event.respondWith(navigationNetworkFirst(request));
+    event.respondWith(navigationResponse(request));
     return;
   }
 

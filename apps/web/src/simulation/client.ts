@@ -10,6 +10,7 @@ import {
   type SimulationSnapshot,
   type SimulationTrace
 } from "./protocol";
+import type { DividerAdjustment } from "../electricalSafety";
 import {
   MainThreadSimulationTransport,
   WorkerSimulationTransport,
@@ -62,12 +63,20 @@ export class SimulationRuntimeClient {
     return this.expectSnapshot(await this.send({ type: "step" }));
   }
 
+  async finishWait(): Promise<SimulationSnapshot> {
+    return this.expectSnapshot(await this.send({ type: "finish-wait" }));
+  }
+
   async reset(state?: SimulationState): Promise<SimulationSnapshot> {
     return this.expectSnapshot(await this.send({ type: "reset", state }));
   }
 
   async setSpeed(speed: number): Promise<SimulationSnapshot> {
     return this.expectSnapshot(await this.send({ type: "set-speed", speed }));
+  }
+
+  async setDividerResistance(adjustment: DividerAdjustment): Promise<SimulationSnapshot> {
+    return this.expectSnapshot(await this.send({ type: "set-divider", adjustment }));
   }
 
   async scheduleInput(
@@ -120,18 +129,15 @@ export class SimulationRuntimeClient {
     };
   }
 
+  onFatalError(listener: (error: Error) => void): () => void {
+    return this.transport.onFatalError?.(listener) ?? (() => undefined);
+  }
+
   async dispose(): Promise<void> {
     if (this.disposed) return;
-    try {
-      const result = await this.send({ type: "dispose" });
-      if (result.type === "disposed") {
-        this.publish(result.snapshot);
-      }
-    } finally {
-      this.disposed = true;
-      this.listeners.clear();
-      this.transport.dispose();
-    }
+    this.disposed = true;
+    this.listeners.clear();
+    this.transport.dispose();
   }
 
   private async send(command: SimulationCommand): Promise<SimulationResult> {

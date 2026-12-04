@@ -3,8 +3,11 @@ import type {
   ComponentDefinition,
   ComponentInstance,
   PinValue,
-  ProjectDocument
+  ProjectDocument,
+  SimulationState
 } from "@abl/block-schema";
+import { componentProgramPin } from "@abl/block-schema";
+import { buttonHasGround, buttonSignalIssue, dhtWiringIssue, potentiometerWiperIssue, potentiometerSupplyState, ultrasonicWiringIssue } from "./electricalSafety";
 
 export type RuntimeBoardInputControl =
   | {
@@ -57,16 +60,27 @@ export type RuntimeBoardInput = {
   componentId: string;
   componentLabel: string;
   pinName: string;
+  wiringIssue?: string;
+  fixedValue?: 0 | 1023;
   target?: RuntimeBoardInputComponentTarget;
   control: RuntimeBoardInputControl;
 };
 
 export type BoardInputPin = RuntimeBoardInput;
 
+const knobSupplyHints = {
+  open: { wiringIssue: "Reconnect the knob’s 5V and GND wires." },
+  GND: { fixedValue: 0, wiringIssue: "Only GND is connected. Reconnect the knob’s 5V wire." },
+  "5V": { fixedValue: 1023, wiringIssue: "Only 5V is connected. Reconnect the knob’s GND wire." },
+  "both-GND": { fixedValue: 0, wiringIssue: "Both ends of the knob are connected to GND. Connect one end to 5V and the other to GND." },
+  "both-5V": { fixedValue: 1023, wiringIssue: "Both ends of the knob are connected to 5V. Connect one end to 5V and the other to GND." }
+} as const;
+
 export type RuntimeBoardInputValue = {
   pin: string;
   target?: RuntimeBoardInputComponentTarget;
   value: PinValue;
+  resetValue?: PinValue;
 };
 
 function normalizeBoardPin(value: string) {
@@ -80,11 +94,15 @@ function existingPinValue(values: Record<string, PinValue>, pin: string): PinVal
 
 export function resolveRuntimeBoardInputValues(
   inputs: readonly RuntimeBoardInput[],
-  persistedPinValues: Record<string, PinValue> = {}
+  persistedPinValues: Record<string, PinValue> = {},
+  persistedComponentValues: NonNullable<SimulationState["componentState"]> = {}
 ): RuntimeBoardInputValue[] {
-  return inputs.map((input) => {
-    const persisted = input.target
-      ? undefined
+  return inputs.filter((input) => !input.wiringIssue ||
+    (!input.target && (input.control.kind !== "analog" || input.fixedValue !== undefined))).map((input) => {
+    const { target, control } = input;
+    const savedComponent = target ? persistedComponentValues[target.componentId] : undefined;
+    const persisted = input.wiringIssue ? undefined : target
+      ? savedComponent?.[target.key] ?? savedComponent?.[target.key.toUpperCase()]
       : existingPinValue(persistedPinValues, input.pin);
     const value = input.control.kind === "analog" ||
       input.control.kind === "ultrasonic-distance" ||
@@ -95,8 +113,9 @@ export function resolveRuntimeBoardInputValues(
       : persisted ?? input.control.defaultValue;
     return {
       pin: input.pin,
-      ...(input.target ? { target: input.target } : {}),
-      value
+      ...(target ? { target } : {}),
+      value: input.fixedValue ?? value,
+      ...(target && value !== control.defaultValue ? { resetValue: control.defaultValue } : {})
     };
   });
 }
@@ -213,7 +232,7 @@ function dhtBoardInputs(
   component: ComponentInstance,
   componentLabel: string,
   definition: ComponentDefinition
-): RuntimeBoardInput[] {
+): [RuntimeBoardInput, RuntimeBoardInput] {
   const isDht11 = definition.id === "dht11";
   const temperatureMin = isDht11 ? 0 : -40;
   const temperatureMax = isDht11 ? 50 : 80;
@@ -276,7 +295,24 @@ export function boardInputsFromConnections(
   );
 
   const base = project.connections && project.connections.length > 0 ? project.connections : project.pinAssignments ?? [];
-  return base
+  const disconnectedInputs = components.flatMap((component) => {
+    const sonar = component.componentId === "ultrasonic-hcsr04";
+    const dht = component.componentId === "dht11" || component.componentId === "dht22";
+    const button = component.componentId === "button";
+    const knob = component.componentId === "potentiometer";
+    if (!sonar && !dht && !button && !knob) return [];
+    const pin = sonar ? "echo" : "signal";
+    if (base.some((assignment) => assignment.componentId === component.id && assignment.pin.trim().toLowerCase() === pin)) return [];
+    const boardPin = String(componentProgramPin(component, pin) ?? "NC");
+    if (button && !/^(?:[AD])?\d+$/i.test(boardPin)) return [];
+    const wiringIssue = sonar ? ultrasonicWiringIssue(project, component)
+      : dht ? dhtWiringIssue(project, component)
+      : button ? buttonSignalIssue(project, component)
+      : potentiometerWiperIssue(project, component);
+    if (!wiringIssue) return [];
+    return [{ componentId: component.id, pin, boardPin }];
+  });
+  return [...base, ...disconnectedInputs]
     .map((assignment) => ({
       pin: normalizeBoardPin(assignment.boardPin),
       componentId: assignment.componentId,
@@ -297,14 +333,32 @@ export function boardInputsFromConnections(
         const key = `dht:${component.id}`;
         if (seen.has(key)) return [];
         seen.add(key);
-        return dhtBoardInputs(entry.pin, component, entry.componentLabel, definition);
+        const controls = dhtBoardInputs(entry.pin, component, entry.componentLabel, definition);
+        const wiringIssue = dhtWiringIssue(project, component);
+        return wiringIssue ? [{ ...controls[0], wiringIssue }] : controls;
       }
       if (!isInteractiveBoardInput(definition, entry.pinName)) return [];
-      if (seen.has(entry.pin)) return [];
-      seen.add(entry.pin);
       const control = inputControl(entry.pin, definition, entry.pinName);
+      const wiperIssue = control.kind === "analog" && definition?.id === "potentiometer" && component
+        ? potentiometerWiperIssue(project, component) : undefined;
+      const knobSupply = !wiperIssue && control.kind === "analog" && definition?.id === "potentiometer" &&
+        /^A[0-5]$/u.test(entry.pin)
+        ? potentiometerSupplyState(project, entry.componentId)
+        : undefined;
+      const wiringIssue = control.kind === "input-pullup" && definition?.id === "button" && component
+        ? buttonSignalIssue(project, component) ?? (buttonHasGround(project, entry.componentId)
+          ? undefined : "Connect the button’s other terminal to GND.")
+        : control.kind === "ultrasonic-distance" && component
+          ? ultrasonicWiringIssue(project, component)
+          : wiperIssue;
+      const key = wiperIssue ? `knob:${entry.componentId}`
+        : control.kind === "ultrasonic-distance" && wiringIssue ? `sonar:${entry.componentId}` : entry.pin;
+      if (seen.has(key)) return [];
+      seen.add(key);
       return [{
         ...entry,
+        ...(wiringIssue ? { wiringIssue } : {}),
+        ...(knobSupply ? knobSupplyHints[knobSupply] : {}),
         ...(control.kind === "ultrasonic-distance"
           ? {
               target: {

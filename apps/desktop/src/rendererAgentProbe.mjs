@@ -50,12 +50,18 @@ export function createRendererAgentProbeScript({ agentPort }) {
       }, 10000);
 
       const inspectGeneratedCode = async () => {
-          const startButton = buttonByText("Start first project");
+          const startButton = buttonByText("Start with Blink") ?? buttonByText("Start another project");
           if (startButton) {
+            const opensProjectChooser = normalizedText(startButton.textContent) === "Start another project";
             startButton.click();
+            if (opensProjectChooser) {
+              const blinkStarter = await waitFor(
+                "The Blink starter action",
+                () => document.querySelector('button[aria-label="Use Blink starter"]')
+              );
+              blinkStarter.click();
+            }
             await waitFor("The beginner workspace", () => buttonByText("Generated code"));
-            await new Promise((resolve) => setTimeout(resolve, 50));
-            document.querySelector('button[aria-label="Close new project"]')?.click();
           }
 
           const generatedCodeButton = await waitFor(
@@ -162,7 +168,17 @@ export function createRendererAgentProbeScript({ agentPort }) {
           probeError: {
             name: error instanceof Error ? error.name : "Error",
             message: error instanceof Error ? error.message : String(error),
-            stack: error instanceof Error ? error.stack : undefined
+            stack: error instanceof Error ? error.stack : undefined,
+            diagnostics: {
+              url: location.href,
+              buttonTexts: Array.from(document.querySelectorAll("button"))
+                .map((button) => (button.textContent ?? "").replace(/\\s+/gu, " ").trim())
+                .filter(Boolean),
+              rootText: (document.querySelector("#root")?.textContent ?? "")
+                .replace(/\\s+/gu, " ")
+                .trim()
+                .slice(0, 1000)
+            }
           }
         };
       }
@@ -180,7 +196,10 @@ export function validateRendererAgentProbe(result, { agentPort, appEntryUrl }) {
   if (result.probeError) {
     const name = typeof result.probeError.name === "string" ? result.probeError.name : "Error";
     const message = typeof result.probeError.message === "string" ? result.probeError.message : "unknown renderer error";
-    fail(`packaged renderer probe threw ${name}: ${message}`);
+    const diagnostics = result.probeError.diagnostics && typeof result.probeError.diagnostics === "object"
+      ? ` Diagnostics: ${JSON.stringify(result.probeError.diagnostics)}`
+      : "";
+    fail(`packaged renderer probe threw ${name}: ${message}.${diagnostics}`);
   }
   if (result.title !== "Arduino Blocks Lab") fail("packaged page title does not match.");
   if (result.url !== appEntryUrl) fail("packaged page URL does not match the configured runtime port.");

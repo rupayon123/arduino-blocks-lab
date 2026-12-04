@@ -24,7 +24,7 @@ function runtimeSnapshot(
   };
 }
 
-function renderCanvas(project: ProjectDocument, snapshot: CircuitRuntimeSnapshot) {
+function renderCanvas(project: ProjectDocument, snapshot: CircuitRuntimeSnapshot, showWirePinReadings = false) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -37,6 +37,7 @@ function renderCanvas(project: ProjectDocument, snapshot: CircuitRuntimeSnapshot
           board={boards.find((board) => board.id === project.boardId)}
           definitions={components}
           runtimeSnapshot={nextSnapshot}
+          showWirePinReadings={showWirePinReadings}
         />
       );
     });
@@ -79,6 +80,13 @@ function renderInteractiveCanvas(
   };
 }
 
+function setNativeInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  if (!setter) throw new Error("HTMLInputElement value setter is unavailable.");
+  setter.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
@@ -102,6 +110,11 @@ afterEach(() => {
 });
 
 describe("direct circuit editor", () => {
+  it.each([["3V3", "3.3V"], ["D14", "A0"], ["D8", "8"]])("renders Uno pin alias %s at terminal %s", (alias, terminal) => {
+    const endpoint = { kind: "board-pin", boardId: "arduino-uno", id: "pin" } as const;
+    expect(endpointKey({ ...endpoint, pin: alias })).toBe(endpointKey({ ...endpoint, pin: terminal }));
+  });
+
   it("uses locally bundled board tags for all supported Arduino boards", () => {
     expect(boardVisualTag("arduino-uno")).toBe("wokwi-arduino-uno");
     expect(boardVisualTag("arduino-nano")).toBe("wokwi-arduino-nano");
@@ -142,6 +155,21 @@ describe("direct circuit editor", () => {
     expect(markup).toContain("wokwi-resistor");
     expect(markup).toContain("Breadboard terminals");
     expect(markup).toContain("Find a part");
+  });
+
+  it("renders an accessible no-results state when the parts search has no matches", () => {
+    const view = renderInteractiveCanvas(starterProjects.blink);
+    const search = view.container.querySelector<HTMLInputElement>('.circuit-part-search input');
+    if (!search) throw new Error("Parts search input is missing.");
+
+    act(() => setNativeInputValue(search, "not-a-real-part"));
+
+    const emptyState = view.container.querySelector(".circuit-part-empty");
+    expect(emptyState?.getAttribute("role")).toBe("status");
+    expect(emptyState?.textContent).toContain("No parts match");
+    expect(emptyState?.textContent).toContain("not-a-real-part");
+    expect(view.container.querySelectorAll(".circuit-part-list > button")).toHaveLength(0);
+    view.unmount();
   });
 
   it("drives the Uno L LED only from the runtime D13 pin", () => {
@@ -241,6 +269,30 @@ describe("direct circuit editor", () => {
     act(() => terminals[2]?.click());
     expect(onReconnectWire).toHaveBeenCalledTimes(1);
     expect(view.container.querySelector('[data-testid="circuit-announcement"]')?.textContent).toContain("Wire start reconnected");
+    view.unmount();
+  });
+
+  it("reads digital levels from the selected net and does not interpret numeric samples as logic levels", () => {
+    const view = renderCanvas(starterProjects.externalLed, runtimeSnapshot({}, {}), true);
+    const selectWire = (description: string) => {
+      const wire = view.container.querySelector(`.direct-wire-hit[aria-description*="${description}"]`)!;
+      act(() => wire.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    };
+    const readings = () => view.container.querySelector('[aria-label="Digital pin readings"]');
+    const color = () => view.container.querySelector<HTMLInputElement>(".wire-color-field input")?.value;
+    selectWire("Arduino Uno 8");
+    expect(color()).toBe("#ef4444");
+    expect(readings()?.textContent).toBe("D8No digital reading");
+    view.render({ ...runtimeSnapshot({ D8: "LOW" }, {}), pinOutputs: { "8": "HIGH" } });
+    expect(readings()?.textContent).toBe("D8HIGH");
+    view.render(runtimeSnapshot({ D8: false }, {}));
+    expect(readings()?.textContent).toBe("D8LOW");
+    view.render(runtimeSnapshot({ D8: 120 }, {}));
+    expect(readings()?.textContent).toBe("D8No digital reading");
+    selectWire("GND");
+    expect(color()).toBe("#111827");
+    expect(readings()).toBeNull();
+    expect(view.container.querySelector('[aria-label="Modeled voltage"]')?.textContent).toBe("Modeled voltage to GND0 V");
     view.unmount();
   });
 

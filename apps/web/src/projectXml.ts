@@ -41,6 +41,8 @@ function blockForStep(step: ProgramStep): string {
       return `<block type="abl_delay">${field("MS", step.ms)}</block>`;
     case "repeat":
       return `<block type="abl_repeat">${field("COUNT", step.count)}<statement name="DO">${statementChain(step.body.map(blockForStep))}</statement></block>`;
+    case "serial-echo":
+      return `<block type="abl_serial_echo"></block>`;
     case "serial-print":
       return `<block type="abl_serial_print">${field("VALUE", step.value)}${field("NEWLINE", step.newline === false ? "false" : "true")}</block>`;
     case "button-controls-led":
@@ -95,7 +97,7 @@ function chain(blocks: string[]): string {
   const [first, ...rest] = blocks;
   if (!first) return "";
   if (rest.length === 0) return first;
-  return first.replace("</block>", `<next>${chain(rest)}</next></block>`);
+  return first.replace(/<\/block>$/, `<next>${chain(rest)}</next></block>`);
 }
 
 function placeFirstStack(xml: string) {

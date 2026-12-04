@@ -234,6 +234,8 @@ function blockToSteps(block: Blockly.Block, components: ComponentInstance[]): Pr
           ]
         : [];
     }
+    case "abl_serial_echo":
+      return [{ kind: "serial-echo" }];
     case "abl_serial_print": {
       return [
         {

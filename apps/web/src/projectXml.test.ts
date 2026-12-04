@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ProgramStep, ProjectDocument } from "@abl/block-schema";
+import * as Blockly from "blockly/core";
+import { registerArduinoBlocks } from "./blocklyBlocks";
 import { projectToBlocklyXml } from "./projectXml";
+import { workspaceToProgram } from "./workspaceToProgram";
 
 const base: Omit<ProjectDocument, "name" | "program"> = {
   schemaVersion: "1.0.0",
@@ -44,6 +47,29 @@ describe("projectToBlocklyXml", () => {
     expect(generated).toContain('type="abl_repeat"');
     expect(generated).toContain('<statement name="DO">');
     expect(generated).toContain('<block type="abl_delay"');
+  });
+
+  it("restores the original control flow when a project has program steps but no saved XML", () => {
+    const program: ProgramStep[] = [
+      {
+        kind: "repeat",
+        count: 3,
+        body: [
+          { kind: "if-pin", pin: 2, expectedValue: "HIGH", then: [{ kind: "delay", ms: 20 }] },
+          { kind: "delay", ms: 100 }
+        ]
+      },
+      { kind: "delay", ms: 250 }
+    ];
+    registerArduinoBlocks();
+    const workspace = new Blockly.Workspace() as unknown as Blockly.WorkspaceSvg;
+    try {
+      const xml = Blockly.utils.xml.textToDom(projectToBlocklyXml(project(program)));
+      Blockly.Xml.domToWorkspace(xml, workspace);
+      expect(workspaceToProgram(workspace, [])).toEqual(program);
+    } finally {
+      workspace.dispose();
+    }
   });
 
   it("serializes if-else and while blocks with statements", () => {

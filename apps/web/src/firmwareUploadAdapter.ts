@@ -1,6 +1,7 @@
 import { AGENT_URL, agentRpc, type AgentResponse, type AgentRpcOptions } from "./agentClient";
 import {
   COMPILER_CONTRACT_VERSION,
+  NATIVE_UNO_TOOLCHAIN_PROFILE,
   sha256Text,
   validateCompileRequest,
   validateFirmwareArtifact,
@@ -164,7 +165,9 @@ async function validateInput(input: FirmwareUploadInput): Promise<{ request: Com
     throw new UploadFault("artifact-invalid", "The firmware SHA-256 does not match the exact simulated Intel HEX.");
   }
 
-  const profileCoreVersion = /\/arduino-avr-([^/]+)$/u.exec(compileRequest.toolchainProfile)?.[1];
+  const profileCoreVersion = compileRequest.toolchainProfile === NATIVE_UNO_TOOLCHAIN_PROFILE
+    ? "1.8.8"
+    : /\/arduino-avr-([^/]+)$/u.exec(compileRequest.toolchainProfile)?.[1];
   if (
     input.artifact.manifest.compiler !== "avr-g++" ||
     input.artifact.manifest.core !== "arduino:avr" ||

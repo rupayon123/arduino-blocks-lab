@@ -1,4 +1,5 @@
 import {
+  NATIVE_UNO_TOOLCHAIN_PROFILE,
   sha256Text,
   validateFirmwareArtifact,
   type CompileRequest,
@@ -18,6 +19,7 @@ export type FirmwareArtifactCacheLookup = {
   source: string;
   fqbn: string;
   libraries: readonly CompilerLibrary[];
+  toolchainProfile?: string;
 };
 
 export type FirmwareArtifactCacheRemoveInput = FirmwareArtifactCacheLookup;
@@ -50,11 +52,17 @@ type CacheOptions = {
   now?: () => number;
 };
 
-export function firmwareArtifactCacheKey(sourceHash: string, fqbn: string, libraries: readonly CompilerLibrary[]) {
+export function firmwareArtifactCacheKey(
+  sourceHash: string,
+  fqbn: string,
+  libraries: readonly CompilerLibrary[],
+  toolchainProfile?: string
+) {
   const dependencyIdentity = normalizedLibraries(libraries)
     .map((library) => `${encodeURIComponent(library.name)}@${encodeURIComponent(library.version)}`)
     .join(",") || "none";
-  return `v2:${sourceHash}:${fqbn}:${dependencyIdentity}`;
+  const stockKey = `v2:${sourceHash}:${fqbn}:${dependencyIdentity}`;
+  return toolchainProfile === NATIVE_UNO_TOOLCHAIN_PROFILE ? `${stockKey}:${toolchainProfile}` : stockKey;
 }
 
 export function createFirmwareArtifactCache(
@@ -70,40 +78,42 @@ export function createFirmwareArtifactCache(
   return {
     async restore(input) {
       const sourceHash = await sha256Text(input.source);
-      const key = firmwareArtifactCacheKey(sourceHash, input.fqbn, input.libraries);
-      let raw: unknown;
-      try {
-        raw = await storage.get(key);
-      } catch {
-        return null;
-      }
-      if (raw === undefined || raw === null) return null;
+      const profiles = input.toolchainProfile
+        ? [input.toolchainProfile]
+        : [undefined, NATIVE_UNO_TOOLCHAIN_PROFILE];
+      const records: CacheRecord[] = [];
 
-      const record = normalizeCacheRecord(raw, maxRecordBytes);
-      if (
-        !record ||
-        record.key !== key ||
-        record.sourceHash !== sourceHash ||
-        record.fqbn !== input.fqbn
-      ) {
-        await safelyDelete(storage, key);
-        return null;
-      }
-
-      try {
-        await validateArtifactForLookup(input, sourceHash, record.artifact);
-      } catch {
-        await safelyDelete(storage, key);
-        return null;
-      }
-
-      const refreshed = normalizeCacheRecord({ ...record, savedAt: now() }, maxRecordBytes);
-      if (refreshed) {
+      for (const profile of profiles) {
+        const key = firmwareArtifactCacheKey(sourceHash, input.fqbn, input.libraries, profile);
+        let raw: unknown;
         try {
-          await storage.set(key, refreshed);
+          raw = await storage.get(key);
         } catch {
-          // Cache freshness is optional; a validated artifact can still be used.
+          return null;
         }
+        if (raw === undefined || raw === null) continue;
+        const record = normalizeCacheRecord(raw, maxRecordBytes);
+        try {
+          if (
+            !record || record.key !== key || record.sourceHash !== sourceHash || record.fqbn !== input.fqbn ||
+            firmwareArtifactCacheKey(sourceHash, input.fqbn, input.libraries, record.artifact.manifest.toolchainProfile) !== key
+          ) {
+            throw new Error("Cached firmware record does not match its key.");
+          }
+          await validateArtifactForLookup(input, sourceHash, record.artifact);
+          if (input.toolchainProfile && record.artifact.manifest.toolchainProfile !== input.toolchainProfile) continue;
+          records.push(record);
+        } catch {
+          await safelyDelete(storage, key);
+        }
+      }
+
+      const record = records.sort((left, right) => right.savedAt - left.savedAt)[0];
+      if (!record) return null;
+      try {
+        await storage.set(record.key, { ...record, savedAt: now() });
+      } catch {
+        // Cache freshness is optional; a validated artifact can still be used.
       }
       return record.artifact;
     },
@@ -112,11 +122,12 @@ export function createFirmwareArtifactCache(
       const sourceHash = await sha256Text(input.source);
       try {
         await validateArtifactForLookup(input, sourceHash, artifact);
+        if (input.toolchainProfile && artifact.manifest.toolchainProfile !== input.toolchainProfile) return false;
       } catch {
         return false;
       }
 
-      const key = firmwareArtifactCacheKey(sourceHash, input.fqbn, input.libraries);
+      const key = firmwareArtifactCacheKey(sourceHash, input.fqbn, input.libraries, artifact.manifest.toolchainProfile);
       const record = normalizeCacheRecord(
         {
           version: CACHE_RECORD_VERSION,
@@ -143,7 +154,10 @@ export function createFirmwareArtifactCache(
     async remove(input) {
       try {
         const sourceHash = await sha256Text(input.source);
-        await storage.delete(firmwareArtifactCacheKey(sourceHash, input.fqbn, input.libraries));
+        await storage.delete(firmwareArtifactCacheKey(sourceHash, input.fqbn, input.libraries, input.toolchainProfile));
+        if (!input.toolchainProfile) {
+          await storage.delete(firmwareArtifactCacheKey(sourceHash, input.fqbn, input.libraries, NATIVE_UNO_TOOLCHAIN_PROFILE));
+        }
       } catch {
         // A cache is opportunistic and must never block the runtime.
       }

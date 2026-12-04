@@ -1,0 +1,42 @@
+.workspace-grid.step-upload .panel-section.physical-upload { padding: clamp(18px,3vw,38px); gap: 16px; border-radius: 14px; }
+.physical-upload > .section-heading h2 { font-size: clamp(22px, 3vw, 32px); line-height: 1.15; letter-spacing: -.035em; }
+.physical-upload > .section-heading { margin-bottom: 4px; align-items: center; gap: 12px; }
+.physical-upload > .section-heading > span { color: var(--muted); white-space: normal; text-align: right; }
+.classroom-hardware.physical-upload-overview {
+  display: grid; align-items: stretch; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  padding: 0; gap: 0; border: 1px solid var(--line); overflow: hidden; background: var(--field); border-radius: 12px;
+}
+.physical-upload-overview .physical-upload-main { padding: clamp(20px,3vw,32px); background: color-mix(in srgb, #9abeb3 13%, var(--paper)); }
+.physical-upload-device { display: inline-flex; align-items: center; gap: 8px; color: var(--heading); font-size: 13px; font-weight: 720; }
+.physical-upload-main h3 { margin: 18px 0 4px; color: var(--heading); font-size: clamp(24px,3vw,34px); letter-spacing: -.04em; line-height: 1.08; }
+.physical-upload-overview .physical-upload-main p { font-size: 15px; }
+.physical-upload-overview .physical-upload-main button { margin-top: 20px; border: 0; padding: 8px 15px; border-radius: 7px; font-weight: 730; }
+.physical-upload-overview .workshop-action { background: #125e57; color: #fff; }
+.physical-upload-overview .transfer-action { background: #f2ba56; color: #302210; }
+.physical-upload-overview button:disabled, .physical-upload-overview button[aria-disabled="true"] { opacity: .62; cursor: not-allowed; }
+.physical-upload-checks { display: grid; align-content: center; gap: 14px; padding: clamp(18px,2.5vw,26px); }
+.physical-upload-checks > div { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: start; gap: 10px; }
+.physical-upload-checks > div > svg, .physical-upload-export > svg { color: var(--muted); margin-top: 2px; }
+.physical-upload-overview h4 { margin: 0; font-size: 14px; color: var(--heading); }
+.physical-upload-checks p, .physical-upload-export p { font-size: 13px; max-width: 58ch; }
+.physical-upload-overview button.upload-text-button { padding: 3px 0; min-height: 30px; background: transparent; color: var(--heading); text-decoration: underline; text-underline-offset: 3px; border: 0; font-size: 13px; }
+.physical-upload-export { grid-column: 1 / -1; display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 12px; padding: 16px clamp(18px,3vw,30px); border-top: 1px solid var(--line); }
+.physical-upload-export-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.physical-upload-export button { border: 1px solid var(--line); border-radius: 7px; background: var(--paper); color: var(--heading); font-size: 13px; font-weight: 680; }
+.physical-upload .upload-advanced > summary { justify-content: space-between; }
+.physical-upload .upload-advanced > summary::after { content: "+"; padding-inline: 8px; font-size: 20px; }
+.physical-upload .upload-advanced[open] > summary::after { content: "−"; }
+@media (max-width: 700px) {
+  .classroom-hardware.physical-upload-overview { grid-template-columns: minmax(0,1fr); }
+  .physical-upload-export { grid-template-columns: auto minmax(0,1fr); }
+  .physical-upload-export-actions { grid-column: 2; justify-content: flex-start; }
+}
+.usb-port-picker {
+  display: grid;
+  gap: 5px;
+  margin-top: 8px;
+  color: var(--heading);
+  font-size: 13px;
+  font-weight: 700;
+}
+.usb-port-picker select { min-height: 44px; width: 100%; min-width: 0; }

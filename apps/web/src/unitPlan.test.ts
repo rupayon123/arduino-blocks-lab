@@ -11,8 +11,8 @@ describe("teacher unit plan", () => {
     expect(plan.sessionCount).toBe(Math.ceil(plan.totalMinutes / 45));
     expect(plan.totalWires).toBeGreaterThan(0);
     expect(plan.totalBlocks).toBeGreaterThan(0);
-    expect(plan.materials).toEqual(expect.arrayContaining(["Arduino board", "HC-SR04 ultrasonic sensor", "jumper wires"]));
-    expect(plan.concepts).toEqual(expect.arrayContaining(["digital output", "serial monitor"]));
+    expect(plan.materials).toEqual(expect.arrayContaining(["Arduino board", "Optional hardware: Arduino Uno, HC-SR04, breadboard, and jumper wires", "jumper wires"]));
+    expect(plan.concepts).toEqual(expect.arrayContaining(["digital output", "serial output"]));
     expect(plan.libraries).toEqual(expect.arrayContaining(["Servo", "DHT sensor library", "LiquidCrystal I2C"]));
     expect(plan.prepNotes.some((note) => note.includes("Install or queue Arduino libraries"))).toBe(true);
   });

@@ -19,6 +19,7 @@ const blockColours = {
 };
 
 type ToolboxBlockItem = {
+  label: string;
   kind: "block";
   type: string;
 };
@@ -55,11 +56,11 @@ export const toolbox: StyledToolbox = {
       colour: blockColours.logic,
       cssConfig: categoryCss("logic"),
       contents: [
-        { kind: "block", type: "abl_if_digital" },
-        { kind: "block", type: "abl_if_else_digital" },
-        { kind: "block", type: "abl_while_digital" },
-        { kind: "block", type: "abl_repeat" },
-        { kind: "block", type: "abl_builtin_led_toggle" }
+        { kind: "block", type: "abl_if_digital", label: "If digital pin is high" },
+        { kind: "block", type: "abl_if_else_digital", label: "If / else on digital pin" },
+        { kind: "block", type: "abl_while_digital", label: "While digital pin is high" },
+        { kind: "block", type: "abl_repeat", label: "Repeat steps" },
+        { kind: "block", type: "abl_builtin_led_toggle", label: "Toggle built-in LED" }
       ]
     },
     {
@@ -68,18 +69,18 @@ export const toolbox: StyledToolbox = {
       colour: blockColours.io,
       cssConfig: categoryCss("io"),
       contents: [
-        { kind: "block", type: "abl_led_write" },
-        { kind: "block", type: "abl_digital_write_pin" },
-        { kind: "block", type: "abl_analog_write_pin" },
-        { kind: "block", type: "abl_builtin_led_write" },
-        { kind: "block", type: "abl_digital_toggle" },
-        { kind: "block", type: "abl_digital_if_write" },
-        { kind: "block", type: "abl_pin_mode" },
-        { kind: "block", type: "abl_relay_write" },
-        { kind: "block", type: "abl_buzzer_tone" },
-        { kind: "block", type: "abl_tone_stop" },
-        { kind: "block", type: "abl_rgb_color" },
-        { kind: "block", type: "abl_neopixel_color" }
+        { kind: "block", type: "abl_led_write", label: "Set LED on or off" },
+        { kind: "block", type: "abl_digital_write_pin", label: "Write digital pin" },
+        { kind: "block", type: "abl_analog_write_pin", label: "Write analog PWM pin" },
+        { kind: "block", type: "abl_builtin_led_write", label: "Set built-in LED" },
+        { kind: "block", type: "abl_digital_toggle", label: "Toggle digital pin" },
+        { kind: "block", type: "abl_digital_if_write", label: "Set output from digital input" },
+        { kind: "block", type: "abl_pin_mode", label: "Set pin mode" },
+        { kind: "block", type: "abl_relay_write", label: "Switch relay" },
+        { kind: "block", type: "abl_buzzer_tone", label: "Play buzzer tone" },
+        { kind: "block", type: "abl_tone_stop", label: "Stop tone" },
+        { kind: "block", type: "abl_rgb_color", label: "Set RGB LED color" },
+        { kind: "block", type: "abl_neopixel_color", label: "Set NeoPixel color" }
       ]
     },
     {
@@ -88,9 +89,9 @@ export const toolbox: StyledToolbox = {
       colour: blockColours.sensors,
       cssConfig: categoryCss("sensors"),
       contents: [
-        { kind: "block", type: "abl_button_led" },
-        { kind: "block", type: "abl_digital_read_pin" },
-        { kind: "block", type: "abl_analog_read_pin" }
+        { kind: "block", type: "abl_button_led", label: "Control LED with button" },
+        { kind: "block", type: "abl_digital_read_pin", label: "Read digital pin" },
+        { kind: "block", type: "abl_analog_read_pin", label: "Read analog pin" }
       ]
     },
     {
@@ -99,9 +100,9 @@ export const toolbox: StyledToolbox = {
       colour: blockColours.motion,
       cssConfig: categoryCss("motion"),
       contents: [
-        { kind: "block", type: "abl_servo_write" },
-        { kind: "block", type: "abl_pot_servo" },
-        { kind: "block", type: "abl_dc_motor_write" }
+        { kind: "block", type: "abl_servo_write", label: "Set servo angle" },
+        { kind: "block", type: "abl_pot_servo", label: "Control servo with potentiometer" },
+        { kind: "block", type: "abl_dc_motor_write", label: "Set DC motor speed" }
       ]
     },
     {
@@ -110,8 +111,8 @@ export const toolbox: StyledToolbox = {
       colour: blockColours.displays,
       cssConfig: categoryCss("displays"),
       contents: [
-        { kind: "block", type: "abl_lcd_print" },
-        { kind: "block", type: "abl_oled_print" }
+        { kind: "block", type: "abl_lcd_print", label: "Print to LCD" },
+        { kind: "block", type: "abl_oled_print", label: "Print to OLED" }
       ]
     },
     {
@@ -120,8 +121,8 @@ export const toolbox: StyledToolbox = {
       colour: blockColours.timing,
       cssConfig: categoryCss("timing"),
       contents: [
-        { kind: "block", type: "abl_delay" },
-        { kind: "block", type: "abl_delay_microseconds" }
+        { kind: "block", type: "abl_delay", label: "Wait milliseconds" },
+        { kind: "block", type: "abl_delay_microseconds", label: "Wait microseconds" }
       ]
     },
     {
@@ -130,13 +131,14 @@ export const toolbox: StyledToolbox = {
       colour: blockColours.serial,
       cssConfig: categoryCss("serial"),
       contents: [
-        { kind: "block", type: "abl_serial_print" },
-        { kind: "block", type: "abl_analog_serial" },
-        { kind: "block", type: "abl_digital_serial" },
-        { kind: "block", type: "abl_ultrasonic_serial" },
-        { kind: "block", type: "abl_dht_serial" },
-        { kind: "block", type: "abl_joystick_serial" },
-        { kind: "block", type: "abl_ir_serial" }
+        { kind: "block", type: "abl_serial_print", label: "Print text to Serial" },
+        { kind: "block", type: "abl_serial_echo", label: "Echo incoming serial" },
+        { kind: "block", type: "abl_analog_serial", label: "Print analog sensor value" },
+        { kind: "block", type: "abl_digital_serial", label: "Print digital sensor value" },
+        { kind: "block", type: "abl_ultrasonic_serial", label: "Print ultrasonic distance" },
+        { kind: "block", type: "abl_dht_serial", label: "Print temperature and humidity" },
+        { kind: "block", type: "abl_joystick_serial", label: "Print joystick position" },
+        { kind: "block", type: "abl_ir_serial", label: "Print infrared reading" }
       ]
     }
   ]
@@ -167,8 +169,40 @@ function signalPinLabel(component: ComponentDefinition) {
   return component.pinLabels.signal?.toLowerCase() ?? "";
 }
 
-function numberField(value: number, min = 0, max = 1023) {
-  return new Blockly.FieldNumber(value, min, max, 1);
+class LabeledNumberField extends Blockly.FieldNumber {
+  constructor(private readonly fieldLabel: string, value: number, min: number, max: number) {
+    super(value, min, max, 1);
+  }
+
+  override initView() {
+    super.initView();
+    this.getFocusableElement().setAttribute("role", "button");
+  }
+
+  protected override render_() {
+    super.render_();
+    if (!this.isBeingEdited_) this.updateAccessibleLabel();
+  }
+
+  override onFinishEditing_(value: number | string) {
+    super.onFinishEditing_(value);
+    // Blockly returns focus before the next render.
+    this.updateAccessibleLabel();
+  }
+
+  private updateAccessibleLabel() {
+    this.getFocusableElement().setAttribute("aria-label", `${this.fieldLabel}: ${this.getText()}`);
+  }
+
+  protected override widgetCreate_() {
+    const editor = super.widgetCreate_();
+    editor.setAttribute("aria-label", this.fieldLabel);
+    return editor;
+  }
+}
+
+function numberField(label: string, value: number, min: number, max: number) {
+  return new LabeledNumberField(label, value, min, max);
 }
 
 function pinField(value: string | number = "13") {
@@ -215,7 +249,7 @@ export function registerArduinoBlocks() {
         .appendField("set pin")
         .appendField(pinField("3"), "PIN")
         .appendField("to PWM")
-        .appendField(numberField(128, 0, 255), "VALUE");
+        .appendField(numberField("PWM output value", 128, 0, 255), "VALUE");
       statement(this, blockColours.io);
     }
   };
@@ -325,7 +359,7 @@ export function registerArduinoBlocks() {
     init() {
       this.appendDummyInput()
         .appendField("repeat")
-        .appendField(numberField(3, 1, 999), "COUNT")
+        .appendField(numberField("Repeat count", 3, 1, 999), "COUNT")
         .appendField("times")
         .appendField("do");
       this.appendStatementInput("DO").setCheck(null);
@@ -377,11 +411,11 @@ export function registerArduinoBlocks() {
         .appendField("set")
         .appendField(new Blockly.FieldDropdown(() => componentOptions(["rgb-led"])), "RGB")
         .appendField("R")
-        .appendField(numberField(255, 0, 255), "RED")
+        .appendField(numberField("Red intensity", 255, 0, 255), "RED")
         .appendField("G")
-        .appendField(numberField(80, 0, 255), "GREEN")
+        .appendField(numberField("Green intensity", 80, 0, 255), "GREEN")
         .appendField("B")
-        .appendField(numberField(64, 0, 255), "BLUE");
+        .appendField(numberField("Blue intensity", 64, 0, 255), "BLUE");
       statement(this, blockColours.io);
     }
   };
@@ -392,11 +426,11 @@ export function registerArduinoBlocks() {
         .appendField("fill")
         .appendField(new Blockly.FieldDropdown(() => componentOptions(["neopixel-strip"])), "STRIP")
         .appendField("R")
-        .appendField(numberField(24, 0, 255), "RED")
+        .appendField(numberField("NeoPixel red intensity", 24, 0, 255), "RED")
         .appendField("G")
-        .appendField(numberField(160, 0, 255), "GREEN")
+        .appendField(numberField("NeoPixel green intensity", 160, 0, 255), "GREEN")
         .appendField("B")
-        .appendField(numberField(120, 0, 255), "BLUE");
+        .appendField(numberField("NeoPixel blue intensity", 120, 0, 255), "BLUE");
       statement(this, blockColours.io);
     }
   };
@@ -406,9 +440,9 @@ export function registerArduinoBlocks() {
       this.appendDummyInput()
         .appendField("tone")
         .appendField(new Blockly.FieldDropdown(() => componentOptions(["buzzer"])), "BUZZER")
-        .appendField(numberField(440, 20, 12000), "FREQUENCY")
+        .appendField(numberField("Tone frequency in hertz", 440, 20, 12000), "FREQUENCY")
         .appendField("Hz for")
-        .appendField(numberField(250, 1, 10000), "DURATION")
+        .appendField(numberField("Tone duration in milliseconds", 250, 1, 10000), "DURATION")
         .appendField("ms");
       statement(this, blockColours.io);
     }
@@ -436,14 +470,14 @@ export function registerArduinoBlocks() {
 
   Blockly.Blocks.abl_delay = {
     init() {
-      this.appendDummyInput().appendField("wait").appendField(numberField(1000, 0, 60000), "MS").appendField("ms");
+      this.appendDummyInput().appendField("wait").appendField(numberField("Wait duration in milliseconds", 1000, 0, 60000), "MS").appendField("ms");
       statement(this, blockColours.timing);
     }
   };
 
   Blockly.Blocks.abl_delay_microseconds = {
     init() {
-      this.appendDummyInput().appendField("wait").appendField(numberField(500, 1, 100000), "MICROSECONDS").appendField("µs");
+      this.appendDummyInput().appendField("wait").appendField(numberField("Wait duration in microseconds", 500, 1, 100000), "MICROSECONDS").appendField("µs");
       statement(this, blockColours.timing);
     }
   };
@@ -535,7 +569,7 @@ export function registerArduinoBlocks() {
         .appendField("set")
         .appendField(new Blockly.FieldDropdown(() => componentOptions(["servo"])), "SERVO")
         .appendField("angle")
-        .appendField(numberField(90, 0, 180), "ANGLE");
+        .appendField(numberField("Servo angle in degrees", 90, 0, 180), "ANGLE");
       statement(this, blockColours.motion);
     }
   };
@@ -548,7 +582,7 @@ export function registerArduinoBlocks() {
         .appendField("motor")
         .appendField(new Blockly.FieldDropdown([["forward", "forward"], ["reverse", "reverse"], ["stop", "stop"]]), "DIRECTION")
         .appendField("speed")
-        .appendField(numberField(180, 0, 255), "SPEED");
+        .appendField(numberField("Motor speed", 180, 0, 255), "SPEED");
       statement(this, blockColours.motion);
     }
   };
@@ -581,6 +615,14 @@ export function registerArduinoBlocks() {
         .appendField("print")
         .appendField(new Blockly.FieldTextInput("Hello"), "TEXT");
       statement(this, blockColours.displays);
+    }
+  };
+
+  Blockly.Blocks.abl_serial_echo = {
+    init() {
+      this.appendDummyInput().appendField("echo incoming serial");
+      this.setTooltip("Send each received serial byte back. Try it in Compiled Firmware under Sketch Serial.");
+      statement(this, blockColours.serial);
     }
   };
 

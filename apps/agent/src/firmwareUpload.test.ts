@@ -12,6 +12,8 @@ import {
   type FirmwareUploadRequest
 } from "./firmwareUpload";
 
+import { NATIVE_UNO_COMPILER_VERSION, NATIVE_UNO_TOOLCHAIN_PROFILE } from "./rpcProtocol";
+
 const validHex = ":020000000C945E\n:00000001FF\n";
 const cleanupRoots: string[] = [];
 
@@ -48,6 +50,13 @@ function request(overrides: Partial<FirmwareUploadRequest> = {}): FirmwareUpload
     },
     ...overrides
   };
+}
+
+function nativeRequest(port = "/dev/cu.abl-fixture"): FirmwareUploadRequest {
+  const input = request({ port, toolchainProfile: NATIVE_UNO_TOOLCHAIN_PROFILE });
+  input.artifact.manifest.toolchainProfile = NATIVE_UNO_TOOLCHAIN_PROFILE;
+  input.artifact.manifest.compilerVersion = NATIVE_UNO_COMPILER_VERSION;
+  return input;
 }
 
 function capabilities(
@@ -88,11 +97,13 @@ describe("exact firmware artifact uploader", () => {
       return { stdout: "Upload verified.", stderr: "" };
     });
     const describeCapabilities = vi.fn(async () => capabilities());
-    const uploader = new LocalFirmwareUploader({ cliPath: "arduino-cli", tempRoot: root, run, describeCapabilities });
+    const resolveNativeUploader = vi.fn();
+    const uploader = new LocalFirmwareUploader({ cliPath: "arduino-cli", tempRoot: root, run, describeCapabilities, resolveNativeUploader });
     const input = request();
 
     const receipt = await uploader.upload(input);
 
+    expect(resolveNativeUploader).not.toHaveBeenCalled();
     expect(run).toHaveBeenCalledTimes(1);
     expect(run).toHaveBeenCalledWith(
       "arduino-cli",
@@ -114,6 +125,97 @@ describe("exact firmware artifact uploader", () => {
     });
     expect(JSON.stringify(receipt)).not.toContain(root);
     await expect(access(uploadedPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("routes the native profile through the pinned programmer with the exact HEX and selected port", async () => {
+    const root = await mkdtemp(join(tmpdir(), "abl-native-upload-test-"));
+    cleanupRoots.push(root);
+    const fixture = {
+      executable: "/fixture/bin/avrdude",
+      config: "/fixture/etc/avrdude.conf",
+      env: { DYLD_LIBRARY_PATH: "/fixture/lib" }
+    };
+    const resolveNativeUploader = vi.fn(async () => fixture);
+    const checkNativePort = vi.fn(async () => true);
+    let actualHexPath = "";
+    const run = vi.fn(async (_file: string, args: readonly string[]) => {
+      actualHexPath = args.at(-1)?.slice("flash:w:".length, -":i".length) ?? "";
+      expect(await readFile(actualHexPath, "utf8")).toBe(validHex);
+      return { stdout: "", stderr: "fixture verified" };
+    });
+    const uploader = new LocalFirmwareUploader({
+      cliPath: "arduino-cli",
+      tempRoot: root,
+      run,
+      resolveNativeUploader,
+      checkNativePort,
+      describeCapabilities: async () => capabilities(NATIVE_UNO_TOOLCHAIN_PROFILE, NATIVE_UNO_COMPILER_VERSION)
+    });
+    const input = nativeRequest();
+
+    await expect(uploader.upload(input)).resolves.toMatchObject({
+      port: input.port,
+      artifactHash: input.artifactHash,
+      toolchainProfile: NATIVE_UNO_TOOLCHAIN_PROFILE,
+      verified: true
+    });
+    expect(resolveNativeUploader).toHaveBeenCalledOnce();
+    expect(checkNativePort).toHaveBeenCalledExactlyOnceWith(input.port);
+    expect(checkNativePort.mock.invocationCallOrder[0]).toBeLessThan(run.mock.invocationCallOrder[0]!);
+    expect(run).toHaveBeenCalledExactlyOnceWith(
+      fixture.executable,
+      [
+        "-N", "-C", fixture.config, "-p", "m328p", "-c", "arduino",
+        "-P", input.port, "-b", "115200", "-D", "-U", `flash:w:${actualHexPath}:i`
+      ],
+      expect.objectContaining({ env: fixture.env, timeout: FIRMWARE_UPLOAD_EXEC_TIMEOUT_MS })
+    );
+    await expect(access(actualHexPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("refuses nonlocal native ports and unconfigured or invalid tools without falling back to stock CLI", async () => {
+    const run = vi.fn();
+    const describeCapabilities = vi.fn(async () => capabilities(NATIVE_UNO_TOOLCHAIN_PROFILE, NATIVE_UNO_COMPILER_VERSION));
+    const stockToolchain = vi.fn(async () => capabilities());
+    const resolveNativeUploader = vi.fn(async () => { throw new Error("Fixture checksum mismatch"); });
+    const selection = { cliPath: "arduino-cli", run, describeCapabilities };
+    const configured = new LocalFirmwareUploader({ ...selection, resolveNativeUploader });
+
+    for (const port of ["net:localhost:1234", "usb", "?", "/dev/../tmp/port", "/dev/cu.fixture:115200"]) {
+      await expect(configured.upload(nativeRequest(port))).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    }
+    expect(describeCapabilities).not.toHaveBeenCalled();
+    expect(resolveNativeUploader).not.toHaveBeenCalled();
+
+    await expect(new LocalFirmwareUploader(selection).upload(nativeRequest())).rejects.toMatchObject({ code: "UPLOAD_UNAVAILABLE" });
+    await expect(configured.upload(nativeRequest())).rejects.toMatchObject({ code: "UPLOAD_UNAVAILABLE" });
+
+    const mismatched = new LocalFirmwareUploader({ ...selection, describeCapabilities: stockToolchain, resolveNativeUploader });
+    await expect(mismatched.upload(nativeRequest())).rejects.toMatchObject({ code: "TOOLCHAIN_MISMATCH" });
+    expect(resolveNativeUploader).toHaveBeenCalledOnce();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("checks that the approved native serial device still exists immediately before launch", async () => {
+    const root = await mkdtemp(join(tmpdir(), "abl-native-upload-missing-port-"));
+    cleanupRoots.push(root);
+    const run = vi.fn();
+    const uploader = new LocalFirmwareUploader({
+      cliPath: "arduino-cli",
+      tempRoot: root,
+      run,
+      resolveNativeUploader: async () => ({
+        executable: "/fixture/bin/avrdude",
+        config: "/fixture/etc/avrdude.conf",
+        env: { DYLD_LIBRARY_PATH: "/fixture/lib" }
+      }),
+      describeCapabilities: async () => capabilities(NATIVE_UNO_TOOLCHAIN_PROFILE, NATIVE_UNO_COMPILER_VERSION)
+    });
+
+    await expect(uploader.upload(nativeRequest("/dev/cu.abl-missing-fixture"))).rejects.toMatchObject({
+      code: "UPLOAD_UNAVAILABLE", message: expect.stringContaining("serial device is no longer present")
+    });
+    expect(run).not.toHaveBeenCalled();
   });
 
   it("rejects substituted hashes, sources, manifests, targets, or corrupt HEX before native upload", async () => {

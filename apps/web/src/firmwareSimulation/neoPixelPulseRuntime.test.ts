@@ -1,5 +1,7 @@
 import type { ProjectDocument } from "@abl/block-schema";
+import { starterProjects } from "@abl/catalog";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { deleteCircuitWire } from "../circuitDocument";
 import {
   COMPILER_CONTRACT_VERSION,
   type FirmwareArtifact,
@@ -393,6 +395,19 @@ function session(
 describe("compiled Uno NeoPixel pulse state", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it.each(["neopixel-power-wire", "neopixel-ground-wire", "neopixel-data-wire"])("does not decode D5 pulses with %s open", (wire) => {
+    const fixture = session(true);
+    const project = starterProjects.neopixelAnimation;
+    const strip = project.components.find((component) => component.componentId === "neopixel-strip")!;
+    const wired = { ...project, components: [{ ...strip, pins: { ...strip.pins, count: 2 } }] };
+    const disconnected = deleteCircuitWire(wired, wire);
+    const runtime = new CompiledUnoFirmwareRuntime({ ...fixture, project: disconnected }, "main-thread");
+    runtime.run();
+    const snapshot = runtime.advanceMicroseconds(736);
+    expect(snapshot.pinTransitions?.some((edge) => edge.pin === "D5")).toBe(true);
+    expect(snapshot.componentState[strip.id]).not.toHaveProperty("neopixelPixels");
   });
 
   it("decodes complete GRB frames with multiple pixels only after the reset latch", () => {

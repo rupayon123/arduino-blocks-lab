@@ -47,7 +47,7 @@ The session token is random, held only in process/browser memory, scoped to the 
 | Duplicate upload after timeout or transport failure | The web adapter sets one RPC attempt and the native uploader invokes Arduino CLI once. Authentication repair may replay only a request rejected before dispatch; an ambiguous physical upload is never retried automatically. |
 | Boards-index SSRF or credential leak | Index URLs require HTTPS, reject embedded credentials/fragments, and reject literal localhost/private/link-local targets. |
 | Cross-origin serial access | Monitor ownership and event delivery are scoped to the paired app Origin. |
-| Confirmation-page injection, clickjacking, or app self-approval | Dynamic values are HTML-escaped; CSP, `frame-ancestors 'none'`, `X-Frame-Options: DENY`, no-referrer, and no-store are applied. `/confirm/*` grants no CORS access. POST requires the matching local agent Origin, same-origin Fetch Metadata when present, and a random review token exposed only in the local page. |
+| Confirmation-page injection, clickjacking, or app self-approval | Dynamic values are HTML-escaped; CSP, `frame-ancestors 'none'`, `X-Frame-Options: DENY`, no-referrer, and no-store are applied. Scripted `/confirm/*` reads and every decision request are rejected unless they come from the matching local-agent Origin; an originless GET/HEAD remains available for the human navigation. The route grants no CORS access, and POST additionally requires same-origin Fetch Metadata when present plus a random review token exposed only in the local page. |
 | Secret committed to source | Sessions and confirmations are generated at runtime; no fixed pairing secret, paid credential, analytics key, or telemetry is used. |
 
 ## Security invariants
@@ -78,7 +78,7 @@ The session token is random, held only in process/browser memory, scoped to the 
 - Origin-policy tests cover exact defaults, configured origins, malformed values, lookalikes, and remote Host rejection.
 - RPC-protocol tests cover unknown methods, extra keys, option/control injection, malformed FQBN/core values, and byte/count limits.
 - Session tests cover origin scoping, expiry, malformed headers, and WebSocket token parsing.
-- Confirmation tests cover exact-action/manifest binding, local-page review tokens, cross-origin rejection, one-time consumption, denial, and expiry.
+- Confirmation unit and live-HTTP tests cover exact-action/manifest binding, local-page review tokens, allowlisted-app read/approval rejection, originless POST rejection, local approval, one-time consumption, denial, and expiry.
 - URL tests cover protocol, credentials, and local/private literal targets.
 - Landing/confirmation rendering tests cover escaping and explicit approve/deny controls.
 - Compiler-bridge tests cover exact profile/library discovery, fake-CLI argument arrays, per-request cleanup, normalized valid Intel HEX, bounded execution, and unsupported/mismatched inputs.

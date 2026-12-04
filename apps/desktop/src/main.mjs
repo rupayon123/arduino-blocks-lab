@@ -1,4 +1,3 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, Menu, net, protocol, session, shell } from "electron";
@@ -26,18 +25,20 @@ import {
 
 const smokeTest = process.env.ABL_DESKTOP_SMOKE_TEST === "1";
 const rendererRoot = path.join(app.getAppPath(), "renderer");
-const diagnosticMarkerVersion = 1;
 const agentPort = Number(process.env.ABL_DESKTOP_AGENT_PORT ?? DEFAULT_AGENT_PORT);
 const smokeRunId = smokeTest
   ? validateSmokeRunId(process.env.ABL_DESKTOP_SMOKE_RUN_ID)
   : undefined;
+if (smokeTest && process.env.ABL_DESKTOP_SMOKE_PROFILE) {
+  app.setPath("userData", process.env.ABL_DESKTOP_SMOKE_PROFILE);
+}
 let localAgent;
 let stoppingOwnedAgent = false;
 
 if (!Number.isInteger(agentPort) || agentPort < 1024 || agentPort > 65535) {
   throw new Error("ABL_DESKTOP_AGENT_PORT must be an integer from 1024 to 65535.");
 }
-const desktopSecurityPolicy = createDesktopSecurityPolicy(agentPort);
+let desktopSecurityPolicy = createDesktopSecurityPolicy(agentPort, { helperEnabled: false });
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -145,30 +146,8 @@ async function createMainWindow() {
   return mainWindow;
 }
 
-function diagnosticMarkerPath() {
-  return path.join(app.getPath("userData"), "hardware-diagnostics-v1.json");
-}
-
-async function needsFirstRunDiagnostic() {
-  try {
-    const marker = JSON.parse(await readFile(diagnosticMarkerPath(), "utf8"));
-    return marker.version !== diagnosticMarkerVersion;
-  } catch {
-    return true;
-  }
-}
-
-async function rememberFirstRunDiagnostic() {
-  await mkdir(app.getPath("userData"), { recursive: true });
-  await writeFile(
-    diagnosticMarkerPath(),
-    `${JSON.stringify({ version: diagnosticMarkerVersion })}\n`,
-    { encoding: "utf8", mode: 0o600 }
-  );
-}
-
 async function refreshHardwareDiagnostics() {
-  if (!localAgent?.baseUrl) return localAgent?.diagnostics;
+  if (localAgent?.source === "failed" || !localAgent?.baseUrl) return localAgent?.diagnostics;
   localAgent.diagnostics = await collectAgentDiagnostics({
     baseUrl: localAgent.baseUrl,
     expectedPort: agentPort,
@@ -180,7 +159,7 @@ async function refreshHardwareDiagnostics() {
   return localAgent.diagnostics;
 }
 
-async function showHardwareDiagnostic(parentWindow, { firstRun = false } = {}) {
+async function showHardwareDiagnostic(parentWindow) {
   const diagnostics = await refreshHardwareDiagnostics();
   const presentation = describeHardwareReadiness(diagnostics);
   const options = {
@@ -193,11 +172,9 @@ async function showHardwareDiagnostic(parentWindow, { firstRun = false } = {}) {
     cancelId: 0,
     noLink: true
   };
-  const result = parentWindow && !parentWindow.isDestroyed()
-    ? await dialog.showMessageBox(parentWindow, options)
-    : await dialog.showMessageBox(options);
-  if (firstRun) await rememberFirstRunDiagnostic();
-  return result;
+  return parentWindow && !parentWindow.isDestroyed()
+    ? dialog.showMessageBox(parentWindow, options)
+    : dialog.showMessageBox(options);
 }
 
 function diagnosticParentWindow() {
@@ -213,8 +190,10 @@ function installApplicationMenu() {
     },
     {
       label: "Open Local Helper Status",
-      enabled: Boolean(localAgent?.baseUrl),
-      click: () => void shell.openExternal(`${localAgent.baseUrl}/`)
+      enabled: Boolean(desktopSecurityPolicy.agentHttpOrigin),
+      click: () => {
+        if (desktopSecurityPolicy.agentHttpOrigin) void shell.openExternal(`${desktopSecurityPolicy.agentHttpOrigin}/`);
+      }
     }
   ];
   const template = process.platform === "darwin"
@@ -241,22 +220,31 @@ async function initializeLocalAgent() {
     appPath: app.getAppPath(),
     resourcesPath: process.resourcesPath,
     isPackaged: app.isPackaged,
-    port: agentPort
+    port: agentPort,
+    verifyCompiler: smokeTest
   });
   const diagnostics = localAgent.diagnostics;
   if (localAgent.source === "failed" || !diagnostics.agentReady) {
-    throw new Error(
-      `Desktop local helper failed closed: ${diagnostics.agentError ?? "the versioned helper identity was not verified."}`
-    );
+    const message = `Desktop local helper failed closed: ${diagnostics.agentError ?? "the versioned helper identity was not verified."}`;
+    if (smokeTest) throw new Error(message);
+    console.warn(message);
+    return;
   }
+  desktopSecurityPolicy = createDesktopSecurityPolicy(agentPort);
   console.log(
-    `ABL_DESKTOP_AGENT_OK source=${localAgent.source} health=${diagnostics.agentReady ? "ready" : "blocked"} cli=${diagnostics.cliReady ? "ready" : "blocked"} compiler=${diagnostics.compilerReady ? "ready" : "blocked"} port=${agentPort}`
+    `ABL_DESKTOP_AGENT_OK source=${localAgent.source} health=${diagnostics.agentReady ? "ready" : "blocked"} cli=${diagnostics.cliReady ? "ready" : "blocked"} compiler=${diagnostics.compilerReady ? "ready" : diagnostics.compilerDeferred ? "deferred" : "blocked"} port=${agentPort}`
   );
   if (smokeTest && localAgent.source !== "bundled") {
     throw new Error(`Packaged smoke expected the bundled helper on its isolated port, got ${localAgent.source}.`);
   }
   if (smokeTest && process.env.ABL_DESKTOP_SMOKE_REQUIRE_COMPILER === "1" && !diagnostics.compilerReady) {
     throw new Error(`Packaged helper could not complete compiler.describe: ${diagnostics.compilerError ?? diagnostics.cliError ?? diagnostics.agentError ?? "unknown error"}`);
+  }
+  if (smokeTest && process.env.ABL_DESKTOP_SMOKE_EXPECT_COMPILER_UNAVAILABLE === "1") {
+    if (!diagnostics.cliReady || diagnostics.compilerReady || diagnostics.compilerErrorCode !== "COMPILER_UNAVAILABLE") {
+      throw new Error("Packaged helper did not report the expected unavailable Uno compiler.");
+    }
+    console.log("ABL_DESKTOP_COMPILER_UNAVAILABLE_OK");
   }
 }
 
@@ -270,11 +258,8 @@ app.whenReady().then(async () => {
     if (parsed.hostname !== APP_HOST) return deniedResponse("Unknown desktop application host.", 403);
     return servePackagedRenderer(request);
   });
-  const mainWindow = await createMainWindow();
+  await createMainWindow();
   installApplicationMenu();
-  if (!smokeTest && await needsFirstRunDiagnostic()) {
-    await showHardwareDiagnostic(mainWindow, { firstRun: true });
-  }
 
   app.on("activate", () => {
     if (!smokeTest && BrowserWindow.getAllWindows().length === 0) void createMainWindow();

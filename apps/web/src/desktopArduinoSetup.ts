@@ -5,6 +5,7 @@ import {
 } from "./agentClient";
 import {
   describeLocalAgentCompiler,
+  NATIVE_UNO_TOOLCHAIN_PROFILE,
   type CompilerAgentRpc,
   type CompilerLibrary,
   type LocalAgentCompilerCapabilities
@@ -69,7 +70,8 @@ export function hasExactDesktopArduinoUnoProfile(
   const expectedProfile = `arduino-cli-${DESKTOP_ARDUINO_CLI_VERSION}/arduino-avr-${DESKTOP_UNO_CORE_VERSION}`;
   return Boolean(
     capabilities?.targets.some(
-      (candidate) => candidate.fqbn === DESKTOP_UNO_FQBN && candidate.toolchainProfile === expectedProfile
+      (candidate) => candidate.fqbn === DESKTOP_UNO_FQBN &&
+        (candidate.toolchainProfile === expectedProfile || candidate.toolchainProfile === NATIVE_UNO_TOOLCHAIN_PROFILE)
     )
   );
 }

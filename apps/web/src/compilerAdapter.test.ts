@@ -123,6 +123,16 @@ describe("compiler adapter contract", () => {
       artifactFor(request, { intelHex: ":020000000C945E\r\n:00000001FF\r\n" })
     );
     await expect(compileFirmware(nonNormalized, request)).rejects.toMatchObject({ code: "artifact-invalid" });
+
+    for (const intelHex of [
+      ":01800000007F\n:00000001FF\n",
+      ":027FFF00000080\n:00000001FF\n",
+      ":020000020800F4\n:0100000000FF\n:00000001FF\n",
+      ":020000040001F9\n:0100000000FF\n:00000001FF\n"
+    ]) {
+      const outsideUnoFlash = adapterReturning(artifactFor(request, { intelHex }));
+      await expect(compileFirmware(outsideUnoFlash, request)).rejects.toMatchObject({ code: "artifact-invalid" });
+    }
   });
 
   it("maps unknown provider failures to a structured retriable fault", async () => {

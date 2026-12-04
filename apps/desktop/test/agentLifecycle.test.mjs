@@ -277,9 +277,21 @@ test("compiler setup copy keeps readiness blocked and names the Apple Silicon sy
 
   assert.equal(presentation.kind, "setup");
   assert.match(presentation.title, /Uno toolchain setup is needed/);
-  assert.match(presentation.detail, /Prepare the Arduino AVR core/i);
+  assert.match(presentation.detail, /Hardware setup in Test or Upload/i);
   assert.match(presentation.detail, /Rosetta/);
-  assert.match(presentation.detail, /readiness stays blocked until the compiler answers/i);
+  assert.match(presentation.detail, /native profile/i);
+});
+
+test("the requested diagnostic reports compiler readiness and points to Upload for hardware checks", () => {
+  const presentation = describeHardwareReadiness({
+    agentReady: true,
+    cliReady: true,
+    compilerReady: true,
+    toolchainProfile: "arduino-cli-1.5.1/arduino-avr-1.8.8/native-avr-gcc-15.1.0-ctags-5.8-arduino11"
+  });
+  assert.equal(presentation.title, "Uno compiler ready");
+  assert.match(presentation.message, /check the upload tool and USB board in Upload/);
+  assert.match(presentation.detail, /Verified compiler profile: .*native-avr-gcc-15.1.0/);
 });
 
 test("desktop imports its packaged agent when no helper is already listening and owns its shutdown", async () => {
@@ -331,6 +343,36 @@ test("desktop imports its packaged agent when no helper is already listening and
   assert.equal(env.ABL_EXPECTED_ARDUINO_CLI_COMMIT, BUNDLED_ARDUINO_CLI_COMMIT);
   await runtime.stop();
   assert.equal(stopped, true);
+});
+
+test("normal desktop startup verifies the packaged helper and CLI without invoking the compiler", async () => {
+  const methods = [];
+  const runtime = await startLocalAgent({
+    appPath: "/desktop",
+    resourcesPath: "/resources",
+    isPackaged: true,
+    verifyCompiler: false,
+    fetchImpl: async (url, options = {}) => {
+      if (url.endsWith("/health")) return jsonResponse(compatibleHealth());
+      if (url.endsWith("/session")) return jsonResponse({ ok: true, data: { token: "token" } });
+      const method = JSON.parse(options.body).method;
+      methods.push(method);
+      return jsonResponse({
+        ok: true,
+        data: {
+          available: true,
+          cli: "/resources/arduino-toolchain/bin/arduino-cli",
+          version: { Application: "arduino-cli", VersionString: BUNDLED_ARDUINO_CLI_VERSION, Commit: BUNDLED_ARDUINO_CLI_COMMIT }
+        }
+      });
+    }
+  });
+
+  assert.equal(runtime.source, "existing");
+  assert.equal(runtime.diagnostics.cliReady, true);
+  assert.equal(runtime.diagnostics.compilerReady, false);
+  assert.equal(runtime.diagnostics.compilerDeferred, true);
+  assert.deepEqual(methods, ["agent.status"]);
 });
 
 test("development desktop reuses a healthy external helper without importing or later stopping it", async () => {

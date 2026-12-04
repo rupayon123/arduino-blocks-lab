@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PinValue } from "@abl/block-schema";
-import type { CircuitRuntimeSnapshot } from "./circuitRuntime";
+import { normalizeBehavioralPinValues, type CircuitRuntimeSnapshot } from "./circuitRuntime";
 import type { AppLifecycleGateway } from "./platform/contracts";
 import type { RuntimeBoardInputTarget, RuntimeBoardInputValue } from "./boardInputs";
+import type { DividerAdjustment } from "./electricalSafety";
 import {
   createSimulationRuntimeClient,
   toCircuitRuntimeSnapshot,
@@ -44,11 +45,13 @@ type Options = {
 type Command<T> = (client: SimulationRuntimeClient) => Promise<T>;
 
 function initialLegacySnapshot(
-  config: SimulationSessionConfig,
+  config?: SimulationSessionConfig,
   initialInputs: readonly RuntimeBoardInputValue[] = []
 ): CircuitRuntimeSnapshot {
+  const initialState = config?.initialState;
+  const savedState = config?.project.simulationState;
   const initialComponentState = Object.fromEntries(
-    Object.entries(config.initialState?.componentState ?? config.project.simulationState?.componentState ?? {}).map(
+    Object.entries(initialState?.componentState ?? savedState?.componentState ?? {}).map(
       ([componentId, values]) => [componentId, { ...values }]
     )
   ) as Record<string, Record<string, PinValue>>;
@@ -59,14 +62,14 @@ function initialLegacySnapshot(
   }
   return {
     pinValues: {
-      ...(config.initialState?.pinValues ?? config.project.simulationState?.pinValues ?? {}),
+      ...normalizeBehavioralPinValues(initialState?.pinValues ?? savedState?.pinValues),
       ...Object.fromEntries(initialInputs.filter((input) => !input.target).map((input) => [input.pin, input.value]))
     },
     componentState: initialComponentState,
-    serialLog: [...(config.initialState?.serialLog ?? config.project.simulationState?.serialLog ?? [])],
+    serialLog: [...(initialState?.serialLog ?? savedState?.serialLog ?? [])],
     running: false,
-    stepIndex: config.initialState?.stepIndex ?? config.project.simulationState?.stepIndex ?? 0,
-    delayRemainingMs: config.initialState?.delayRemainingMs ?? config.project.simulationState?.delayRemainingMs ?? 0,
+    stepIndex: initialState?.stepIndex ?? savedState?.stepIndex ?? 0,
+    delayRemainingMs: initialState?.delayRemainingMs ?? savedState?.delayRemainingMs ?? 0,
     warnings: []
   };
 }
@@ -98,14 +101,15 @@ export function diagnosticsFromSimulationSnapshot(
 async function applySimulationInputs(
   client: SimulationRuntimeClient,
   inputs: readonly RuntimeBoardInputValue[],
-  atUs: number
+  atUs: number,
+  reset = false
 ) {
   let snapshot: SimulationSnapshot | undefined;
   for (const input of inputs) {
     const result = await client.scheduleInput(
       atUs,
       input.target ?? { kind: "pin", pin: input.pin },
-      input.value
+      reset ? input.resetValue ?? input.value : input.value
     );
     snapshot = result.snapshot;
   }
@@ -129,7 +133,9 @@ export function useSimulationRuntime({
     virtualTimeUs: 0
   });
   const [isRunning, setIsRunning] = useState(false);
+  const [restartAttempt, setRestartAttempt] = useState(0);
   const clientRef = useRef<SimulationRuntimeClient | null>(null);
+  const unsubscribeFatalRef = useRef<(() => void) | null>(null);
   const simulationSnapshotRef = useRef<SimulationSnapshot | null>(null);
   const commandTailRef = useRef<Promise<void>>(Promise.resolve());
   const generationRef = useRef(0);
@@ -157,6 +163,20 @@ export function useSimulationRuntime({
     tickTimerRef.current = null;
   }, []);
 
+  const stopRuntime = useCallback(() => {
+    generationRef.current += 1;
+    runIntentRef.current = false;
+    clearTickTimer();
+    const client = clientRef.current;
+    clientRef.current = null;
+    unsubscribeFatalRef.current?.();
+    unsubscribeFatalRef.current = null;
+    simulationSnapshotRef.current = null;
+    commandTailRef.current = Promise.resolve();
+    ticksSincePersistRef.current = 0;
+    if (client) void client.dispose().catch(() => undefined);
+  }, [clearTickTimer]);
+
   const commitSnapshot = useCallback((snapshot: SimulationSnapshot, persist = true) => {
     simulationSnapshotRef.current = snapshot;
     const legacySnapshot = toCircuitRuntimeSnapshot(snapshot);
@@ -175,23 +195,18 @@ export function useSimulationRuntime({
   const handleError = useCallback(
     (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      runIntentRef.current = false;
-      clearTickTimer();
+      stopRuntime();
       setIsRunning(false);
-      setDiagnostics((current) => ({
-        ...current,
-        status: "error",
-        error: message
-      }));
-      setRuntimeSnapshot((current) => ({
-        ...current,
-        running: false,
-        warnings: [...current.warnings.filter((warning) => !warning.startsWith("Circuit simulation unavailable:")), `Circuit simulation unavailable: ${message}`]
-      }));
+      setDiagnostics({ status: "error", virtualTimeUs: 0, error: message });
+      setRuntimeSnapshot(initialLegacySnapshot());
       errorRef.current?.(message);
     },
-    [clearTickTimer]
+    [stopRuntime]
   );
+
+  const restart = useCallback(() => {
+    setRestartAttempt((current) => current + 1);
+  }, []);
 
   const enqueue = useCallback(
     function enqueueCommand<T>(command: Command<T>): Promise<T | undefined> {
@@ -283,13 +298,20 @@ export function useSimulationRuntime({
     });
   }, [clearTickTimer, commitSnapshot, enqueue]);
 
+  const finishWait = useCallback(() => {
+    if (runIntentRef.current) return;
+    void enqueue(client => client.finishWait()).then(snapshot => {
+      if (snapshot) commitSnapshot(snapshot);
+    });
+  }, [commitSnapshot, enqueue]);
+
   const reset = useCallback(() => {
     runIntentRef.current = false;
     clearTickTimer();
     setIsRunning(false);
     void enqueue(async (client) => {
       await client.reset();
-      return applySimulationInputs(client, initialInputsRef.current, 0);
+      return applySimulationInputs(client, initialInputsRef.current, 0, true);
     }).then((snapshot) => {
       if (snapshot) commitSnapshot(snapshot);
     });
@@ -306,21 +328,27 @@ export function useSimulationRuntime({
     [commitSnapshot, enqueue]
   );
 
+  const setDividerResistance = useCallback(async (adjustment: DividerAdjustment) => {
+    const result = await enqueue(async (client) => {
+      try {
+        return { snapshot: await client.setDividerResistance(adjustment) };
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) };
+      }
+    });
+    if (result?.snapshot) {
+      commitSnapshot(result.snapshot);
+      return undefined;
+    }
+    return result?.error ?? "The simulator changed. Try again.";
+  }, [commitSnapshot, enqueue]);
+
   useEffect(() => {
-    const generation = generationRef.current + 1;
-    generationRef.current = generation;
-    runIntentRef.current = false;
-    clearTickTimer();
+    stopRuntime();
+    const generation = generationRef.current;
     setIsRunning(false);
     setRuntimeSnapshot(initialLegacySnapshot(config, initialInputsRef.current));
     setDiagnostics({ status: "initializing", virtualTimeUs: 0 });
-    simulationSnapshotRef.current = null;
-    ticksSincePersistRef.current = 0;
-    commandTailRef.current = Promise.resolve();
-    const previousClient = clientRef.current;
-    clientRef.current = null;
-    if (previousClient) void previousClient.dispose();
-    let initializedClient: SimulationRuntimeClient | null = null;
 
     void createSimulationRuntimeClient({
       ...config,
@@ -328,40 +356,30 @@ export function useSimulationRuntime({
       initialSpeed: speedRef.current
     })
       .then(async (client) => {
-        initializedClient = client;
         if (generation !== generationRef.current) {
           await client.dispose();
           return;
         }
         clientRef.current = client;
-        const snapshot = await applySimulationInputs(client, initialInputsRef.current, 0);
+        const unsubscribe = client.onFatalError((error) => {
+          if (generation === generationRef.current && clientRef.current === client) handleError(error);
+        });
         if (generation !== generationRef.current || clientRef.current !== client) {
-          await client.dispose();
+          unsubscribe();
           return;
         }
-        commitSnapshot(snapshot, false);
+        unsubscribeFatalRef.current = unsubscribe;
+        const snapshot = await applySimulationInputs(client, initialInputsRef.current, 0);
+        if (generation === generationRef.current && clientRef.current === client) commitSnapshot(snapshot, false);
       })
       .catch((error) => {
-        if (generation !== generationRef.current) return;
-        if (initializedClient && clientRef.current === initializedClient) {
-          clientRef.current = null;
-          void initializedClient.dispose();
-        }
-        handleError(error);
+        if (generation === generationRef.current) handleError(error);
       });
 
     return () => {
-      if (generation === generationRef.current) {
-        generationRef.current += 1;
-      }
-      runIntentRef.current = false;
-      clearTickTimer();
-      if (initializedClient && clientRef.current === initializedClient) {
-        clientRef.current = null;
-      }
-      if (initializedClient) void initializedClient.dispose();
+      if (generation === generationRef.current) stopRuntime();
     };
-  }, [clearTickTimer, commitSnapshot, config, handleError, runtimeKey]);
+  }, [commitSnapshot, config, handleError, restartAttempt, runtimeKey, stopRuntime]);
 
   useEffect(() => {
     const normalizedSpeed = Math.max(0.1, Math.min(16, speed));
@@ -390,7 +408,10 @@ export function useSimulationRuntime({
     run,
     pause,
     step,
+    finishWait,
     reset,
-    setInput
+    restart,
+    setInput,
+    setDividerResistance
   };
 }

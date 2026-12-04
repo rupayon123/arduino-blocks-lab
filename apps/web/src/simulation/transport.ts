@@ -4,6 +4,7 @@ import { isSimulationResponse, type SimulationRequest, type SimulationResponse }
 export type SimulationTransport = {
   readonly kind: "worker" | "main-thread";
   request: (request: SimulationRequest) => Promise<SimulationResponse>;
+  onFatalError?: (listener: (error: Error) => void) => () => void;
   dispose: () => void;
 };
 
@@ -47,6 +48,8 @@ export class WorkerSimulationTransport implements SimulationTransport {
       reject: (error: Error) => void;
     }
   >();
+  private readonly fatalErrorListeners = new Set<(error: Error) => void>();
+  private fatalError?: Error;
   private disposed = false;
 
   constructor(private readonly worker: SimulationWorkerLike) {
@@ -55,6 +58,7 @@ export class WorkerSimulationTransport implements SimulationTransport {
   }
 
   request(request: SimulationRequest): Promise<SimulationResponse> {
+    if (this.fatalError) return Promise.reject(this.fatalError);
     if (this.disposed) return Promise.reject(new Error("Simulation transport has been disposed."));
     if (this.pending.has(request.requestId)) {
       return Promise.reject(new Error(`Duplicate simulation request id ${request.requestId}.`));
@@ -71,13 +75,26 @@ export class WorkerSimulationTransport implements SimulationTransport {
     });
   }
 
+  onFatalError(listener: (error: Error) => void): () => void {
+    if (this.fatalError) listener(this.fatalError);
+    else if (!this.disposed) this.fatalErrorListeners.add(listener);
+
+    return () => {
+      this.fatalErrorListeners.delete(listener);
+    };
+  }
+
   dispose(): void {
+    this.fatalErrorListeners.clear();
+    this.close(new Error("Simulation transport was disposed before the request completed."));
+  }
+
+  private close(error: Error): void {
     if (this.disposed) return;
     this.disposed = true;
     this.worker.removeEventListener("message", this.handleMessage);
     this.worker.removeEventListener("error", this.handleError);
     this.worker.terminate();
-    const error = new Error("Simulation transport was disposed before the request completed.");
     for (const pending of this.pending.values()) {
       pending.reject(error);
     }
@@ -93,11 +110,13 @@ export class WorkerSimulationTransport implements SimulationTransport {
   };
 
   private readonly handleError = (event: ErrorEvent) => {
+    if (this.disposed) return;
     const error = new Error(event.message || "Simulation worker failed.");
-    for (const pending of this.pending.values()) {
-      pending.reject(error);
-    }
-    this.pending.clear();
+    this.fatalError = error;
+    this.close(error);
+    const listeners = [...this.fatalErrorListeners];
+    this.fatalErrorListeners.clear();
+    for (const listener of listeners) listener(error);
   };
 }
 

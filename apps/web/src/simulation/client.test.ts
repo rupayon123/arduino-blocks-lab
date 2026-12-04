@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { catalog, starterProjects } from "@abl/catalog";
 import { createSimulationRuntimeClient } from "./client";
 import { SimulationProtocolHost } from "./protocolHost";
@@ -58,6 +58,12 @@ class LoopbackWorker implements SimulationWorkerLike {
   terminate(): void {
     this.terminated = true;
     this.host.dispose();
+  }
+
+  fail(message: string): void {
+    for (const listener of this.errorListeners) {
+      listener({ message } as ErrorEvent);
+    }
   }
 }
 
@@ -125,5 +131,66 @@ describe("simulation runtime client", () => {
     expect(client.isolation).toBe("main-thread");
     expect(client.workerFallbackReason).toContain("Worker script blocked");
     await client.dispose();
+  });
+
+  it("rejects pending and future commands with the same worker failure", async () => {
+    const worker = new LoopbackWorker();
+    const client = await createSimulationRuntimeClient(config(), { workerFactory: () => worker });
+    const post = vi.spyOn(worker, "postMessage");
+    const terminate = vi.spyOn(worker, "terminate");
+    const onFatalError = vi.fn<(error: Error) => void>();
+    client.onFatalError(onFatalError);
+
+    const pendingRun = client.run().catch((error: unknown) => error);
+    const pendingSnapshot = client.getSnapshot().catch((error: unknown) => error);
+    worker.fail("Quick Preview worker stopped");
+    worker.fail("Another error");
+
+    const failure = onFatalError.mock.calls[0]?.[0];
+    expect(failure?.message).toBe("Quick Preview worker stopped");
+    expect(onFatalError).toHaveBeenCalledOnce();
+    expect(await pendingRun).toBe(failure);
+    expect(await pendingSnapshot).toBe(failure);
+    await expect(client.reset()).rejects.toBe(failure);
+    await client.dispose();
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(terminate).toHaveBeenCalledOnce();
+  });
+
+  it("reports idle worker failures to active and late listeners", async () => {
+    const worker = new LoopbackWorker();
+    const client = await createSimulationRuntimeClient(config(), { workerFactory: () => worker });
+    const activeListener = vi.fn<(error: Error) => void>();
+    const removedListener = vi.fn();
+    client.onFatalError(activeListener);
+    client.onFatalError(removedListener)();
+
+    worker.fail("Quick Preview worker stopped while paused");
+
+    const lateListener = vi.fn();
+    client.onFatalError(lateListener)();
+    const failure = activeListener.mock.calls[0]?.[0];
+    expect(failure?.message).toBe("Quick Preview worker stopped while paused");
+    expect(activeListener).toHaveBeenCalledExactlyOnceWith(failure);
+    expect(lateListener).toHaveBeenCalledExactlyOnceWith(failure);
+    expect(removedListener).not.toHaveBeenCalled();
+    await client.dispose();
+  });
+
+  it("disposes a busy worker directly without reporting a fatal error", async () => {
+    const worker = new LoopbackWorker();
+    const client = await createSimulationRuntimeClient(config(), { workerFactory: () => worker });
+    const post = vi.spyOn(worker, "postMessage");
+    const onFatalError = vi.fn();
+    client.onFatalError(onFatalError);
+    const pendingResult = expect(client.getSnapshot()).rejects.toThrow("disposed before the request completed");
+
+    await client.dispose();
+    await pendingResult;
+    worker.fail("An error from the disposed worker");
+
+    expect(worker.terminated).toBe(true);
+    expect(post).toHaveBeenCalledOnce();
+    expect(onFatalError).not.toHaveBeenCalled();
   });
 });

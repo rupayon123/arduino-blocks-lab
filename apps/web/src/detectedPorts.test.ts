@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   chooseRecognizedPort,
+  boardPortStatus,
   detectedPortsMessage,
   parseDetectedPorts
 } from "./detectedPorts";
@@ -53,6 +54,15 @@ describe("detected Arduino ports", () => {
     expect(chooseRecognizedPort(ports.slice(0, 1), "/dev/cu.debug-console")).toBeUndefined();
   });
 
+  it("preserves the Uno target when a different board is the only USB match", () => {
+    const mega = { address: "COM5", label: "Mega", recognized: true, fqbn: "arduino:avr:mega" };
+    expect(chooseRecognizedPort([mega], "", "arduino:avr:uno")).toBeUndefined();
+    expect(boardPortStatus([mega], "", "arduino:avr:uno")).toContain("Found Mega on COM5");
+    const uno = { address: "COM4", label: "Uno", recognized: true, fqbn: "arduino:avr:uno" };
+    expect(chooseRecognizedPort([mega, uno], "COM5", "arduino:avr:uno")).toBe(uno);
+    expect(chooseRecognizedPort([uno, { ...uno, address: "COM6" }], "", "arduino:avr:uno")).toBeUndefined();
+  });
+
   it("reports identified boards separately from manual serial choices", () => {
     expect(detectedPortsMessage(parseDetectedPorts(cliResponse))).toBe(
       "Detected 1 Arduino board and 1 unidentified serial port."
@@ -60,6 +70,11 @@ describe("detected Arduino ports", () => {
     expect(detectedPortsMessage(parseDetectedPorts({ detected_ports: cliResponse.detected_ports.slice(0, 1) }))).toBe(
       "No Arduino board was identified. Found 1 other serial port; choose it manually only if you know it is your board."
     );
+  });
+
+  it("recognizes board identity from the legacy flat list", () => {
+    const [port] = parseDetectedPorts([{ address: "COM4", name: "Uno", fqbn: "arduino:avr:uno", protocol: "serial" }]);
+    expect(port).toEqual({ address: "COM4", label: "Uno", recognized: true, fqbn: "arduino:avr:uno", protocol: "serial" });
   });
 
   it("supports the older boards field and ignores malformed entries", () => {

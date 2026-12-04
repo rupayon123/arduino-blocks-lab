@@ -1,5 +1,6 @@
 import type { PinValue, SimulationState } from "@abl/block-schema";
 import type { CircuitRuntimeConfig, CircuitRuntimeSnapshot } from "../circuitRuntime";
+import type { DividerAdjustment } from "../electricalSafety";
 
 export const SIMULATION_PROTOCOL_VERSION = 1 as const;
 
@@ -96,6 +97,9 @@ export type SimulationSnapshot = {
   virtualTimeUs: number;
   speed: number;
   pins: Record<string, PinValue>;
+  pinOutputs: NonNullable<CircuitRuntimeSnapshot["pinOutputs"]>;
+  supplyVoltagesByNet?: CircuitRuntimeSnapshot["supplyVoltagesByNet"];
+  quickDividers?: CircuitRuntimeSnapshot["quickDividers"];
   components: Record<string, Record<string, PinValue>>;
   serial: SimulationSerialEvent[];
   pendingInputs: ScheduledSimulationInput[];
@@ -113,8 +117,10 @@ export type SimulationCommand =
   | { type: "advance"; realDeltaUs: number; maxOperations?: number }
   | { type: "pause" }
   | { type: "step" }
+  | { type: "finish-wait" }
   | { type: "reset"; state?: SimulationState }
   | { type: "set-speed"; speed: number }
+  | { type: "set-divider"; adjustment: DividerAdjustment }
   | { type: "schedule-input"; atUs: number; target: SimulationInputTarget; value: PinValue }
   | { type: "cancel-input"; inputId: string }
   | { type: "get-snapshot" }

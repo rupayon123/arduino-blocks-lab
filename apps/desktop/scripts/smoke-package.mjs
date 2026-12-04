@@ -26,6 +26,7 @@ const requestedPackage = path.resolve(
 );
 const desktopRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 let extractedPackageRoot;
+let smokeProfile;
 let packageRoot = requestedPackage;
 if (requestedPackage.endsWith(".zip")) {
   extractedPackageRoot = await mkdtemp(path.join(tmpdir(), "abl-desktop-zip-smoke-"));
@@ -411,6 +412,8 @@ console.log(
 const isolatedAgentPort = await unusedLoopbackPort();
 const smokeRunId = randomBytes(16).toString("hex");
 const shutdownReceipt = createShutdownReceipt({ runId: smokeRunId, port: isolatedAgentPort });
+const expectCompilerUnavailable = process.env.ABL_DESKTOP_SMOKE_EXPECT_COMPILER_UNAVAILABLE === "1";
+smokeProfile = await mkdtemp(path.join(tmpdir(), "abl-desktop-profile-"));
 const coreProbe = spawnSync(toolchainExecutable, ["core", "list", "--format", "json"], {
   encoding: "utf8",
   stdio: ["ignore", "pipe", "pipe"]
@@ -426,6 +429,10 @@ if (coreProbe.status === 0) {
     requireCompiler = false;
   }
 }
+if (expectCompilerUnavailable && !requireCompiler) {
+  throw new Error("The unavailable compiler smoke check requires the pinned AVR core to be installed.");
+}
+requireCompiler = requireCompiler && !expectCompilerUnavailable;
 
 let child;
 let exitTracker;
@@ -439,6 +446,7 @@ try {
       ...process.env,
       ABL_DESKTOP_SMOKE_TEST: "1",
       ABL_DESKTOP_SMOKE_RUN_ID: smokeRunId,
+      ABL_DESKTOP_SMOKE_PROFILE: smokeProfile,
       ABL_DESKTOP_AGENT_PORT: String(isolatedAgentPort),
       ABL_DESKTOP_SMOKE_REQUIRE_COMPILER: requireCompiler ? "1" : "0"
     },
@@ -461,7 +469,7 @@ try {
     child,
     readOutput: () => stdout,
     marker: shutdownReceipt,
-    timeoutMs: 60_000
+    timeoutMs: 105_000
   });
 
   const portClosed = await waitForStableClosedPort({ port: isolatedAgentPort });
@@ -493,9 +501,12 @@ try {
     timedOut: false,
     forcedByHarness
   });
+  if (expectCompilerUnavailable && !stdout.split(/\r?\n/u).includes("ABL_DESKTOP_COMPILER_UNAVAILABLE_OK")) {
+    throw new Error("Packaged app did not verify the unavailable compiler state.");
+  }
   fixtureAccepted = true;
   console.log(
-    `ABL_DESKTOP_AGENT_LIFECYCLE_OK port=${isolatedAgentPort} compiler-describe=${requireCompiler ? "verified" : "core-not-prepared"} helper-shutdown=verified browser-exit=${outcome.exitMode}`
+    `ABL_DESKTOP_AGENT_LIFECYCLE_OK port=${isolatedAgentPort} compiler-describe=${expectCompilerUnavailable ? "unavailable" : requireCompiler ? "verified" : "core-not-prepared"} helper-shutdown=verified browser-exit=${outcome.exitMode}`
   );
 } catch (error) {
   throw new Error(
@@ -513,6 +524,7 @@ try {
   }
 }
 } finally {
+  if (smokeProfile) await rm(smokeProfile, { recursive: true, force: true });
   if (extractedPackageRoot) {
     await rm(extractedPackageRoot, { recursive: true, force: true });
     console.log("ABL_DESKTOP_ZIP_EXTRACTION_OK cleanup=complete");

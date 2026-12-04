@@ -27,6 +27,27 @@ describe("generateSketch", () => {
     }
   });
 
+  it.each([
+    ["potentiometer-controls-servo", starterProjects.servoKnob, "int knobValue"],
+    ["ultrasonic-serial", starterProjects.ultrasonicDistance, "unsigned long duration"],
+    ["dht-serial", starterProjects.dhtDisplay, "float humidity"]
+  ] as const)("scopes temporary declarations when a %s block is repeated", (kind, starter, declaration) => {
+    const block = starter.program.find(step => step.kind === kind)!;
+    const { code } = generateSketch({ ...starter, program: [block, block] }, catalog);
+    const loop = code.slice(code.indexOf("void loop() {"));
+    const scopes = loop.split("\n  {\n").slice(1);
+    expect(scopes).toHaveLength(2);
+    for (const scope of scopes) expect(scope.split("\n  }")[0]).toContain(`    ${declaration}`);
+  });
+
+  it("toggles the current level when two toggle blocks use the same pin", () => {
+    const toggle = { kind: "digital-toggle", pin: 13 } as const;
+    const { code } = generateSketch({ ...starterProjects.blink, program: [
+      { kind: "digital-write", pin: 13, value: "HIGH" }, toggle, toggle
+    ] }, catalog);
+    expect(code.split("digitalWrite(13, digitalRead(13) == HIGH ? LOW : HIGH);")).toHaveLength(3);
+  });
+
   it("collects libraries from component runtime metadata", () => {
     expect(collectLibraries(starterProjects.dhtDisplay, catalog)).toEqual([
       { name: "DHT sensor library", installName: "DHT sensor library", version: "1.4.7" },
@@ -64,7 +85,7 @@ describe("generateSketch", () => {
       { components: [], step: () => ({ kind: "analog-write", pin: 9, value: 128 }), expected: "analogWrite(9, 128)" },
       { components: [], step: () => ({ kind: "delay", ms: 42 }), expected: "delay(42)" },
       { components: [], step: () => ({ kind: "serial-print", value: "hello" }), expected: "Serial.println(\"hello\")" },
-      { components: [], step: () => ({ kind: "digital-toggle", pin: 13 }), expected: "static bool pin_13 = false;" },
+      { components: [], step: () => ({ kind: "digital-toggle", pin: 13 }), expected: "digitalWrite(13, digitalRead(13) == HIGH ? LOW : HIGH)" },
       { components: [], step: () => ({ kind: "repeat", count: 3, body: [{ kind: "digital-write", pin: 13, value: "HIGH" }] }), expected: "for (int abl_i = 0; abl_i < 3; ++abl_i)" },
       {
         components: [],
@@ -118,7 +139,7 @@ describe("generateSketch", () => {
       {
         components: ["ultrasonic-hcsr04"],
         step: ({ "ultrasonic-hcsr04": ultrasonic }) => ({ kind: "ultrasonic-serial", componentId: ultrasonic!.id }),
-        expected: "pulseIn(7, HIGH)"
+        expected: "pulseIn(7, HIGH, 30000UL)"
       },
       { components: ["dht11"], step: ({ dht11 }) => ({ kind: "dht-serial", componentId: dht11!.id }), expected: ".readHumidity()" },
       { components: ["lcd-1602-i2c"], step: ({ "lcd-1602-i2c": lcd }) => ({ kind: "lcd-print", componentId: lcd!.id, text: "Hi", clear: true }), expected: ".print(\"Hi\")" },

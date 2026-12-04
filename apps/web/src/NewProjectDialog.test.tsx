@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, useState } from "react";
+import { act, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -64,7 +64,7 @@ function renderDialog(onClose = vi.fn()) {
         onStyleChange={handleStyleChange}
         onSelectStarter={vi.fn()}
         onCreateBlank={vi.fn()}
-        onClose={onClose}
+        onClose={() => onClose()}
       />
     );
   }
@@ -142,10 +142,53 @@ describe("NewProjectDialog", () => {
     act(() => view.root.unmount());
   });
 
+  it("restores the workspace before the parent focuses newly loaded content", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const workspaceWasInert = vi.fn();
+
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      const heading = useRef<HTMLHeadingElement>(null);
+      useLayoutEffect(() => {
+        if (!open && heading.current) {
+          workspaceWasInert(Boolean(heading.current.closest("[inert]")));
+          heading.current.focus();
+        }
+      }, [open]);
+
+      return <>
+        <main><h2 ref={heading} tabIndex={-1}>Build</h2></main>
+        {open && <NewProjectDialog
+          starters={starters}
+          styles={styles}
+          selectedStyle="blocks"
+          onStyleChange={vi.fn()}
+          onSelectStarter={() => setOpen(false)}
+          onCreateBlank={vi.fn()}
+          onClose={vi.fn()}
+        />}
+      </>;
+    }
+
+    try {
+      act(() => root.render(<Harness />));
+      expect(container.querySelector("main")?.hasAttribute("inert")).toBe(true);
+      act(() => container.querySelector<HTMLButtonElement>('[aria-label="Use Blink starter"]')?.click());
+      expect(workspaceWasInert).toHaveBeenCalledExactlyOnceWith(false);
+      expect(document.activeElement).toBe(container.querySelector("h2"));
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
   it("moves focus inside, traps Tab, closes on Escape, and restores the opener", () => {
     document.body.style.overflow = "auto";
     const view = renderDialog();
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Use Blink starter");
+    expect(view.opener.hasAttribute("inert")).toBe(true);
     act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(view.onClose).toHaveBeenCalledTimes(1);
 
@@ -170,6 +213,7 @@ describe("NewProjectDialog", () => {
 
     act(() => view.root.unmount());
     expect(document.body.style.overflow).toBe("auto");
+    expect(view.opener.hasAttribute("inert")).toBe(false);
     expect(document.activeElement).toBe(view.opener);
   });
 
@@ -199,6 +243,29 @@ describe("NewProjectDialog", () => {
 
     act(() => root.unmount());
     expect(document.activeElement).toBe(fallback);
+  });
+
+  it("focuses the labelled dialog surface when no starter action is available", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+
+    act(() =>
+      root.render(
+        <NewProjectDialog
+          starters={[]}
+          styles={[]}
+          selectedStyle="blocks"
+          onStyleChange={vi.fn()}
+          onSelectStarter={vi.fn()}
+          onCreateBlank={vi.fn()}
+          onClose={vi.fn()}
+        />
+      )
+    );
+
+    expect(document.activeElement?.getAttribute("role")).toBe("dialog");
+    act(() => root.unmount());
   });
 });
 

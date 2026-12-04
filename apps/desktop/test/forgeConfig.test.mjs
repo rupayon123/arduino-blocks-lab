@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "vitest";
@@ -52,6 +54,33 @@ test("Forge packages the project notices and approved application icon", () => {
     forgeConfig.packagerConfig.ignore.some((pattern) => pattern.test("/generated/arduino-toolchain/bin/arduino-cli")),
     true
   );
+});
+
+test("Forge's promise-based Packager 20 hook preserves project and Electron licenses", async () => {
+  const buildPath = await mkdtemp(path.join(os.tmpdir(), "abl-forge-license-hook-"));
+  const resourcesRoot = path.join(buildPath, "Arduino Blocks Lab.app", "Contents", "Resources");
+
+  try {
+    await mkdir(resourcesRoot, { recursive: true });
+    await writeFile(path.join(buildPath, "LICENSE"), "electron-license", "utf8");
+    await writeFile(path.join(buildPath, "LICENSES.chromium.html"), "chromium-notices", "utf8");
+    await writeFile(path.join(resourcesRoot, "LICENSE"), "project-license", "utf8");
+
+    const hook = forgeConfig.packagerConfig.afterCopyExtraResources[0];
+    assert.equal(hook.length, 1);
+    await hook({
+      buildPath,
+      electronVersion: "43.4.1",
+      platform: "darwin",
+      arch: "arm64"
+    });
+
+    assert.equal(await readFile(path.join(resourcesRoot, "ARDUINO_BLOCKS_LAB_LICENSE"), "utf8"), "project-license");
+    assert.equal(await readFile(path.join(resourcesRoot, "LICENSE"), "utf8"), "electron-license");
+    assert.equal(await readFile(path.join(resourcesRoot, "LICENSES.chromium.html"), "utf8"), "chromium-notices");
+  } finally {
+    await rm(buildPath, { recursive: true, force: true });
+  }
 });
 
 test("desktop launches and packaging prepare the verified toolchain before Forge copies or signs resources", () => {

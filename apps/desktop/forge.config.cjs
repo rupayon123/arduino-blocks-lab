@@ -5,7 +5,11 @@ const path = require("node:path");
 
 const appName = "Arduino Blocks Lab";
 const projectRoot = path.resolve(__dirname, "../..");
-const electronDistRoot = path.join(path.dirname(require.resolve("electron/package.json")), "dist");
+const artifactDirectory = process.env.ABL_DESKTOP_ARTIFACT_DIR;
+
+if (artifactDirectory !== undefined && !path.isAbsolute(artifactDirectory)) {
+  throw new Error("ABL_DESKTOP_ARTIFACT_DIR must be an absolute path.");
+}
 
 function adHocSigningOptions() {
   // Hardened-runtime library validation requires a shared Developer ID team.
@@ -17,25 +21,24 @@ function adHocSigningOptions() {
   };
 }
 
-function preserveReleaseLicenses(buildPath, _electronVersion, platform, _arch, callback) {
+async function preserveReleaseLicenses({ buildPath, platform }) {
   const resourcesRoot = platform === "darwin"
     ? path.join(buildPath, `${appName}.app`, "Contents", "Resources")
     : path.join(buildPath, "resources");
 
-  (async () => {
-    await copyFile(
-      path.join(resourcesRoot, "LICENSE"),
-      path.join(resourcesRoot, "ARDUINO_BLOCKS_LAB_LICENSE")
-    );
-    await copyFile(path.join(electronDistRoot, "LICENSE"), path.join(resourcesRoot, "LICENSE"));
-    await copyFile(
-      path.join(electronDistRoot, "LICENSES.chromium.html"),
-      path.join(resourcesRoot, "LICENSES.chromium.html")
-    );
-  })().then(() => callback(), callback);
+  await copyFile(
+    path.join(resourcesRoot, "LICENSE"),
+    path.join(resourcesRoot, "ARDUINO_BLOCKS_LAB_LICENSE")
+  );
+  await copyFile(path.join(buildPath, "LICENSE"), path.join(resourcesRoot, "LICENSE"));
+  await copyFile(
+    path.join(buildPath, "LICENSES.chromium.html"),
+    path.join(resourcesRoot, "LICENSES.chromium.html")
+  );
 }
 
 module.exports = {
+  outDir: artifactDirectory,
   packagerConfig: {
     asar: true,
     appBundleId: "io.github.rupayon123.arduinoblockslab",

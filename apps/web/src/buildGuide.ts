@@ -1,5 +1,6 @@
 import type { Catalog, ComponentDefinition, ComponentInstance, PinValue, ProjectDocument } from "@abl/block-schema";
 import { generateSketch, type GeneratedSketch } from "@abl/codegen";
+import { simulatorExerciseEngine } from "./lessonGuide";
 import { describeProgramStep } from "./programDescriptions";
 import { collectWiringDiagnostics } from "./wiringDiagnostics";
 
@@ -86,9 +87,10 @@ function libraryLines(generated: GeneratedSketch): string[] {
   });
 }
 
-function checkLines(project: ProjectDocument, catalog: Catalog, generated: GeneratedSketch): string[] {
+function checkLines(project: ProjectDocument, catalog: Catalog, generated: GeneratedSketch, boardOnlyExercise: boolean): string[] {
   const board = catalog.boards.find((candidate) => candidate.id === project.boardId);
-  const wiringDiagnostics = collectWiringDiagnostics(project, board, catalog.components);
+  const wiringDiagnostics = collectWiringDiagnostics(project, board, catalog.components)
+    .filter((diagnostic) => !boardOnlyExercise || diagnostic.title !== "No hardware yet");
   const lines: string[] = [];
 
   if (wiringDiagnostics.length === 0) {
@@ -113,6 +115,11 @@ export function createBuildGuide(project: ProjectDocument, catalog: Catalog, opt
   const board = catalog.boards.find((candidate) => candidate.id === project.boardId);
   const definitions = new Map(catalog.components.map((definition) => [definition.id, definition]));
   const generated = generateSketch(project, catalog);
+  const lesson = catalog.lessons.find((candidate) => candidate.id === project.lessonId);
+  const simulatorLesson = lesson?.steps?.some((step) => simulatorExerciseEngine(step.action));
+  const boardOnlyExercise = Boolean(simulatorLesson && lesson && project.boardId === lesson.starterProject.boardId &&
+    !lesson.starterProject.components.length && !project.components.length && !project.nets?.length);
+  const showUploadSteps = !boardOnlyExercise || lesson?.steps?.some((step) => step.action === "upload");
   const lines = [
     `# ${project.name}`,
     "",
@@ -122,14 +129,16 @@ export function createBuildGuide(project: ProjectDocument, catalog: Catalog, opt
     `- ${board ? `${board.name} (${board.fqbn})` : project.boardId}`,
     "",
     "## Parts",
-    `- ${board?.name ?? project.boardId} x1`,
-    ...(project.components.length === 0 ? ["- No extra components yet."] : partsList(project, definitions)),
-    "",
-    "## Component Pins",
-    ...componentPinLines(project, definitions),
-    "",
-    "## Wiring Checklist",
-    ...wiringLines(project, definitions),
+    ...(boardOnlyExercise ? ["- No external parts or wires are required for this simulator activity."] : [
+      `- ${board?.name ?? project.boardId} x1`,
+      ...(project.components.length === 0 ? ["- No extra components yet."] : partsList(project, definitions)),
+      "",
+      "## Component Pins",
+      ...componentPinLines(project, definitions),
+      "",
+      "## Wiring Checklist",
+      ...wiringLines(project, definitions),
+    ]),
     "",
     "## Program Flow",
     ...programLines(project),
@@ -138,15 +147,35 @@ export function createBuildGuide(project: ProjectDocument, catalog: Catalog, opt
     ...libraryLines(generated),
     "",
     "## Checks",
-    ...checkLines(project, catalog, generated),
+    ...checkLines(project, catalog, generated, boardOnlyExercise),
     "",
-    "## Upload Steps",
-    options.experience === "desktop"
-      ? "- Arduino Blocks Lab starts its secure hardware helper automatically."
-      : "- Run the local Arduino Blocks Lab agent.",
-    "- Connect the Arduino over USB.",
-    "- Click Detect, install any listed libraries, then Compile.",
-    "- Upload only after the board target, USB port, and wiring checks look right."
+    ...(simulatorLesson ? [
+      "## Simulator Activity",
+      "",
+      ...(lesson?.steps ?? []).filter((step) => step.action !== "upload").flatMap((exercise) => [
+        `### ${exercise.title}`,
+        "",
+        exercise.detail,
+        "",
+        ...(exercise.checklist ?? []).map((item, index) => `${index + 1}. ${item}`),
+        ""
+      ]),
+      ...(lesson?.teacherNotes?.length ? [
+        "### Teacher Notes",
+        "",
+        ...lesson.teacherNotes.map((note) => `- ${note}`),
+        ""
+      ] : [])
+    ] : []),
+    ...(showUploadSteps ? [
+      simulatorLesson ? "## Optional Physical Upload" : "## Upload Steps",
+      options.experience === "desktop"
+        ? "- Arduino Blocks Lab starts its secure hardware helper automatically."
+        : "- Run the local Arduino Blocks Lab agent.",
+      "- Connect the Arduino over USB.",
+      "- Click Detect, install any listed libraries, then Compile.",
+      "- Upload only after the board target, USB port, and wiring checks look right.",
+    ] : [])
   ];
 
   if (includeSketch) {

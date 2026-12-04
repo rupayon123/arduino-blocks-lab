@@ -24,6 +24,7 @@ function readiness(overrides: Partial<Parameters<typeof collectUploadReadiness>[
     fqbn: "arduino:avr:uno",
     core: "arduino:avr",
     coreReady: false,
+    unoCompiler: { ready: true, detail: "Compiler check passed." },
     selectedPort: "/dev/cu.usbmodem101",
     libraryReadiness: noLibraries,
     wiringDiagnostics: [],
@@ -78,6 +79,19 @@ describe("collectUploadReadiness", () => {
 
     expect(result.readyToCompile).toBe(true);
     expect(result.items.find((item) => item.id === "core")?.state).toBe("info");
+  });
+
+  it("blocks a no-library Uno sketch until the executable compiler check passes", () => {
+    const result = readiness({
+      coreReady: true,
+      unoCompiler: { ready: false, detail: "The Uno compiler could not run its setup check." }
+    });
+    expect(result.readyToCompile).toBe(false);
+    expect(result.readyToUpload).toBe(false);
+    expect(result.items.find((item) => item.id === "compiler")).toMatchObject({
+      state: "blocked",
+      detail: "The Uno compiler could not run its setup check."
+    });
   });
 
   it("blocks compile until a required third-party package index is configured", () => {

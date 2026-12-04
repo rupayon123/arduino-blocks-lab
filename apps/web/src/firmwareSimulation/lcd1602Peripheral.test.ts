@@ -7,7 +7,7 @@ import type {
 import { Pcf8574Lcd1602Peripheral } from "./lcd1602Peripheral";
 
 function fakeHost() {
-  let slave: FirmwareTwiSlave | undefined;
+  const slaves = new Map<number, FirmwareTwiSlave>();
   const host: FirmwarePeripheralHost = {
     clockHz: 16_000_000,
     cycles: 0,
@@ -18,13 +18,14 @@ function fakeHost() {
     scheduleDigitalInputAfterMicroseconds: () => undefined,
     onGpioChange: (_listener: (event: FirmwareGpioEvent) => void) => () => undefined,
     registerTwiSlave: (candidate) => {
-      slave = candidate;
+      if (slaves.has(candidate.address)) throw new Error("Address is already registered");
+      slaves.set(candidate.address, candidate);
       return () => {
-        if (slave === candidate) slave = undefined;
+        if (slaves.get(candidate.address) === candidate) slaves.delete(candidate.address);
       };
     },
   };
-  return { host, slave: () => slave };
+  return { host, slave: () => slaves.values().next().value, slaves };
 }
 
 const ENABLE = 0x04;
@@ -113,5 +114,21 @@ describe("PCF8574-backed LCD1602 peripheral", () => {
     expect(() => new Pcf8574Lcd1602Peripheral({ address: 0x27, columns: 16, rows: 5 })).toThrow(
       "rows",
     );
+  });
+
+  it("moves the LCD registration without dropping the original address on a collision", () => {
+    const { host, slaves } = fakeHost();
+    const lcd = new Pcf8574Lcd1602Peripheral({ address: 0x27, columns: 16, rows: 2 });
+    const detach = lcd.connect(host);
+    const releaseOther = host.registerTwiSlave({ address: 0x3f });
+    expect(() => lcd.setAddress(0x3f)).toThrow("Address is already registered");
+    expect(lcd.address).toBe(0x27);
+    expect(slaves.has(0x27)).toBe(true);
+    releaseOther();
+    lcd.setAddress(0x3f);
+    expect(lcd.address).toBe(0x3f);
+    expect([...slaves.keys()]).toEqual([0x3f]);
+    detach();
+    expect(slaves.size).toBe(0);
   });
 });

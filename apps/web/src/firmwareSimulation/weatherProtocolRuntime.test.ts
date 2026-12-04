@@ -1,5 +1,7 @@
 import type { ProjectDocument } from "@abl/block-schema";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { starterProjects } from "@abl/catalog";
+import { deleteCircuitWire } from "../circuitDocument";
 import { COMPILER_CONTRACT_VERSION, type FirmwareArtifact } from "../compilerAdapter";
 import type { PreparedFirmwareSimulationSessionConfig } from "./protocol";
 import { CompiledUnoFirmwareRuntime } from "./runtime";
@@ -27,11 +29,14 @@ vi.mock("@abl/avr-simulator", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@abl/avr-simulator")>();
 
   class DhtFixturePeripheral {
+    nextChecksumCorrupted = false;
     constructor(options: { pin: string | number; type: string; humidity: number; temperatureC: number }) {
       fixtureState.dhtOptions.push(options);
     }
     connect() {}
-    reset() {}
+    reset() { this.nextChecksumCorrupted = false; }
+    getResponseFrame() { return undefined; }
+    setNextChecksumCorrupted(queued: boolean) { this.nextChecksumCorrupted = queued; }
     setReading(humidity: number, temperatureC: number) {
       fixtureState.dhtReadings.push({ humidity, temperatureC });
     }
@@ -229,5 +234,26 @@ describe("compiled Weather protocol state", () => {
     expect(runtime.reset().componentState["weather-sensor"]).toMatchObject({ temperatureC: 22, humidity: 45 });
     expect(fixtureState.dhtReadings.at(-1)).toEqual({ humidity: 45, temperatureC: 22 });
     expect(() => runtime.setDhtReading("weather-sensor", { humidity: 101 })).toThrow("humidity");
+  });
+
+  it.each(["weather-dht-ground-wire", "weather-dht-signal-wire"])("omits the DHT responder but keeps the LCD with %s open", (wire) => {
+    const project = deleteCircuitWire(starterProjects.dhtDisplay, wire);
+    new CompiledUnoFirmwareRuntime({ ...weatherSession(), project }, "main-thread");
+
+    expect(fixtureState.dhtOptions).toEqual([]);
+    expect(fixtureState.peripheralCount).toBe(1);
+  });
+
+  it("keeps the DHT responder but clears the LCD when an LCD wire is open", () => {
+    for (const wire of ["weather-lcd-ground-wire", "weather-lcd-power-wire", "weather-i2c-sda-wire", "weather-i2c-scl-wire"]) {
+      const project = deleteCircuitWire(starterProjects.dhtDisplay, wire);
+      const display = project.components.find((component) => component.componentId === "lcd-1602-i2c")!;
+      project.simulationState = { componentState: { [display.id]: { LASTTEXT: "Previously displayed" } } };
+      const runtime = new CompiledUnoFirmwareRuntime({ ...weatherSession(), project }, "main-thread");
+
+      expect(fixtureState.peripheralCount).toBe(1);
+      expect(runtime.snapshot().componentState[display.id]?.LASTTEXT).toBeUndefined();
+      expect(runtime.snapshot().componentState[display.id]?.lastText).toBeUndefined();
+    }
   });
 });

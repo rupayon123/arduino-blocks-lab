@@ -1,0 +1,41 @@
+.block-studio .block-studio-header { min-height: 48px; padding: 5px 10px 5px 14px; gap: 8px; }
+.block-studio .block-studio-header strong { font-size: 16px; }
+.block-studio .block-studio-pills { gap: 4px; }
+.block-studio .blockly-toolbox-toggle, .block-studio .mini-action, .editor-find-trigger,
+.editor-view-controls button, .editor-finder-heading button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 36px; min-width: 36px; padding: 0 8px; border-radius: 6px;
+  background: var(--field); color: var(--heading); border: 1px solid var(--line); cursor: pointer;
+}
+.block-studio .editor-find-trigger { background: var(--soft-blue); font-weight: 700; white-space: nowrap; }
+.block-studio .block-studio-canvas { position: relative; }
+.editor-view-controls {
+  position: absolute; z-index: 2; top: 12px; right: 12px; display: flex;
+  background: var(--field); border: 1px solid var(--line); border-radius: 7px;
+}
+.editor-view-controls button { border: 0; }
+.editor-view-controls button:hover, .editor-finder-results button:hover { background: var(--soft-blue); }
+.block-studio button:focus-visible, .editor-block-finder input:focus-visible {
+  outline: 3px solid var(--deep-blue); outline-offset: -3px;
+}
+.editor-sr-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.editor-block-finder {
+  box-sizing: border-box; width: min(440px, calc(100vw - 24px)); max-height: 80dvh; padding: 16px;
+  border: 1px solid var(--line); border-radius: 12px; color: var(--ink); background: var(--paper);
+  margin: auto; box-shadow: 0 16px 60px rgb(0 0 0 / 24%);
+}
+.editor-block-finder[open] { display: flex; flex-direction: column; gap: 12px; }
+.editor-block-finder::backdrop { background: rgb(8 20 30 / 47%); }
+.editor-finder-heading, .editor-finder-input { display: flex; align-items: center; gap: 8px; }
+.editor-finder-heading { justify-content: space-between; }
+.editor-finder-heading h2 { margin: 0; font-size: 19px; }
+.editor-finder-input { border: 1px solid var(--line); border-radius: 6px; padding: 0 10px; background: var(--field); }
+.editor-finder-input input { flex: 1; min-width: 0; background: transparent; color: var(--ink); border: 0; min-height: 42px; }
+.editor-finder-results { overflow-y: auto; max-height: 42dvh; overscroll-behavior: contain; }
+.editor-finder-results button { display: flex; align-items: center; justify-content: space-between; width: 100%; text-align: left;
+  background: transparent; color: var(--heading); border: 0; border-bottom: 1px solid var(--line); padding: 8px; cursor: pointer; }
+.block-studio .editor-finder-results button span { display: grid; gap: 2px; min-height: 0; padding: 0; border: 0; background: transparent; color: inherit; font-size: 14px; }
+.editor-finder-results small { color: var(--muted); font-size: 12px; font-weight: 500; }
+@media (pointer: coarse) {
+  .block-studio .blockly-toolbox-toggle, .block-studio .mini-action, .editor-find-trigger, .editor-view-controls button, .editor-finder-heading button { min-width: 44px; min-height: 44px; }
+}

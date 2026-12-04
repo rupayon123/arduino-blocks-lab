@@ -45,7 +45,7 @@ export default function WokwiVisual({ label, visual, onButtonChange, onPotentiom
     } else if (visual.kind === "servo") {
       Object.assign(element as ServoElement, { angle: visual.angle });
     } else if (visual.kind === "lcd1602") {
-      Object.assign(element as LCD1602Element, { text: visual.text, pins: visual.pins });
+      Object.assign(element as LCD1602Element, { text: visual.text, pins: visual.pins, backlight: visual.backlight ?? true });
     }
   }, [label, visual]);
 

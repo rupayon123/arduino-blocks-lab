@@ -42,9 +42,11 @@ export function parseDetectedPorts(data: unknown): DetectedPort[] {
         ? item.boards
         : [];
     const board = possibleBoards.map(record).find((candidate) => nonEmptyString(candidate?.fqbn));
-    const fqbn = nonEmptyString(board?.fqbn);
+    const flatFqbn = nonEmptyString(item.fqbn);
+    const fqbn = nonEmptyString(board?.fqbn) ?? flatFqbn;
     const label =
       nonEmptyString(board?.name) ??
+      (flatFqbn ? nonEmptyString(item.name) : undefined) ??
       nonEmptyString(item.label) ??
       nonEmptyString(port?.label) ??
       nonEmptyString(item.protocol_label) ??
@@ -63,12 +65,30 @@ export function parseDetectedPorts(data: unknown): DetectedPort[] {
   return result;
 }
 
+export function portMatchesTarget(port: DetectedPort, target: string) {
+  return port.fqbn !== undefined && port.fqbn.split(":").slice(0, 3).join(":") === target.split(":").slice(0, 3).join(":");
+}
+
 export function chooseRecognizedPort(
   ports: readonly DetectedPort[],
-  currentAddress: string
+  currentAddress: string,
+  target?: string
 ): DetectedPort | undefined {
-  const current = ports.find((port) => port.address === currentAddress && port.recognized);
-  return current ?? ports.find((port) => port.recognized);
+  const candidates = ports.filter((port) => port.recognized && (!target || portMatchesTarget(port, target)));
+  return candidates.find((port) => port.address === currentAddress) ??
+    (candidates.length === 1 ? candidates[0] : undefined);
+}
+
+export function boardPortStatus(ports: readonly DetectedPort[], address: string, target: string) {
+  const selected = ports.find((port) => port.address === address);
+  if (selected) return selected.recognized
+    ? `Selected ${selected.label} on ${selected.address}.`
+    : `Unidentified port ${selected.address}. Confirm its identity before using this port.`;
+  const matches = ports.filter((port) => portMatchesTarget(port, target));
+  if (matches.length > 1) return "Several matching boards were found. Choose your board’s USB port.";
+  const other = ports.find((port) => port.recognized && !portMatchesTarget(port, target));
+  if (other && !matches.length) return `Found ${other.label} on ${other.address}. The project targets ${target}. Connect the matching board or explicitly change the target.`;
+  return detectedPortsMessage(ports);
 }
 
 function countLabel(count: number, singular: string, plural = `${singular}s`) {

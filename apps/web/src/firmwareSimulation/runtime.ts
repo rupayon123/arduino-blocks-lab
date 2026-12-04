@@ -5,6 +5,7 @@ import {
   UNO_CLOCK_HZ,
   UnoFirmwareRuntime,
   type DhtSensorType,
+  type FirmwareGpioEvent,
   type FirmwarePeripheral,
   type FirmwarePinMode,
   type UnoFirmwareSnapshot,
@@ -19,11 +20,23 @@ import {
   MAX_FIRMWARE_SIMULATION_ADVANCE_US,
   createFirmwareSimulationCapabilityReport,
 } from "./capabilities";
-import type {
-  FirmwareCircuitRuntimeSnapshot,
-  FirmwareSimulationCapabilityReport,
-  FirmwareSimulationIsolation,
-  PreparedFirmwareSimulationSessionConfig,
+import { dhtWiringIssue, dividerJunctionVoltage, idealUnoAnalogSupplyNets, idealUnoVoltageDividers, type UnoVoltageDivider, lcdWiringIssue, neoPixelWiringIssue, servoSignalIssue, servoSupplyIssue, ultrasonicWiringIssue, unoAnalogPin } from "../electricalSafety";
+import {
+  FIRMWARE_EDGE_SEARCH_LIMIT_US,
+  FIRMWARE_ADC_SEARCH_LIMIT_US,
+  FIRMWARE_SERIAL_SEARCH_LIMIT_US,
+  FIRMWARE_BUTTON_PULSE_LEAD_US,
+  type FirmwareEdgeCondition,
+  type FirmwareEdgeRunStatus,
+  type FirmwareAdcCondition,
+  type FirmwareAdcRunStatus,
+  type FirmwareDividerAdjustment,
+  type FirmwareSerialRunStatus,
+  type FirmwareCircuitRuntimeSnapshot,
+  type FirmwareSimulationCapabilityReport,
+  type FirmwareSimulationIsolation,
+  type PreparedFirmwareSimulationSessionConfig,
+  type ServoCommandChange,
 } from "./protocol";
 import { Pcf8574Lcd1602Peripheral } from "./lcd1602Peripheral";
 
@@ -35,11 +48,12 @@ type ComponentBinding = {
 
 type ServoPulseTracker = {
   componentId: string;
-  boardPin: string | undefined;
   transitionPin: string | undefined;
   risingAtUs: number | undefined;
   angle: number | undefined;
-  lastTransitionCycle: number | undefined;
+  pulseWidthUs?: number;
+  changes: ServoCommandChange[];
+  truncated: boolean;
 };
 
 type NeoPixelColor = {
@@ -77,7 +91,8 @@ type DhtPeripheralTracker = {
 
 type LcdPeripheralTracker = {
   componentId: string;
-  peripheral: Pcf8574Lcd1602Peripheral;
+  configuredAddress: number;
+  peripheral?: Pcf8574Lcd1602Peripheral;
 };
 
 type HcSr04PeripheralTracker = {
@@ -85,6 +100,7 @@ type HcSr04PeripheralTracker = {
   initialDistanceCm: number;
   distanceCm: number;
   peripheral?: HcSr04Peripheral;
+  echoEnabled: boolean;
 };
 
 type ProjectPeripherals = {
@@ -97,6 +113,7 @@ type ProjectPeripherals = {
 const ARDUINO_SERVO_MIN_PULSE_US = 544;
 const ARDUINO_SERVO_MAX_PULSE_US = 2_400;
 const SERVO_PULSE_JITTER_TOLERANCE_US = 32;
+const MAX_RETAINED_SERVO_COMMANDS = 256;
 const NEOPIXEL_MAX_PIXELS = 64;
 const NEOPIXEL_DEFAULT_PIXELS = 8;
 const NEOPIXEL_BITS_PER_PIXEL = 24;
@@ -114,6 +131,11 @@ export class CompiledUnoFirmwareRuntime {
   private readonly project: ProjectDocument;
   private readonly capabilities: FirmwareSimulationCapabilityReport;
   private readonly bindings: ComponentBinding[];
+  private readonly configuredDividers: readonly UnoVoltageDivider[];
+  private readonly analogSupplyInputs: ReadonlyMap<string, number>;
+  private readonly analogSupplyNets: ReturnType<typeof idealUnoAnalogSupplyNets>;
+  private readonly dividerInputs = new Map<string, UnoVoltageDivider>();
+  private readonly queuedDividerInputs = new Map<string, { divider: UnoVoltageDivider; atUs: number }>();
   private readonly servoPulseTrackers: ServoPulseTracker[];
   private readonly neoPixelPulseTrackers: NeoPixelPulseTracker[];
   private readonly dhtTrackers: DhtPeripheralTracker[];
@@ -121,6 +143,10 @@ export class CompiledUnoFirmwareRuntime {
   private readonly lcdTrackers: LcdPeripheralTracker[];
   private running = false;
   private virtualTimeUs = 0;
+  private edgeRun?: FirmwareEdgeRunStatus;
+  private adcRun?: FirmwareAdcRunStatus;
+  private serialRun?: FirmwareSerialRunStatus;
+  private breakpointDeadlineUs = 0;
 
   constructor(
     config: PreparedFirmwareSimulationSessionConfig,
@@ -130,6 +156,9 @@ export class CompiledUnoFirmwareRuntime {
     this.project = config.project;
     this.capabilities = createFirmwareSimulationCapabilityReport(isolation);
     this.bindings = collectComponentBindings(config.project);
+    this.configuredDividers = idealUnoVoltageDividers(this.project);
+    this.analogSupplyNets = idealUnoAnalogSupplyNets(this.project);
+    this.analogSupplyInputs = new Map([...this.analogSupplyNets.values()].map(({ pin, voltage }) => [pin, voltage]));
     this.servoPulseTrackers = collectServoPulseTrackers(
       config.project,
       this.bindings,
@@ -146,36 +175,172 @@ export class CompiledUnoFirmwareRuntime {
     this.hcSr04Trackers = projectPeripherals.hcSr04Trackers;
     this.lcdTrackers = projectPeripherals.lcdTrackers;
     this.firmware = new UnoFirmwareRuntime(config.artifact.intelHex, {
-      peripherals: projectPeripherals.peripherals,
+      peripherals: [
+        ...projectPeripherals.peripherals,
+        ...(this.servoPulseTrackers.some((tracker) => tracker.transitionPin) ? [{
+          connect: (host) => host.onGpioChange((event) => observeServoGpio(this.servoPulseTrackers, event)),
+        } satisfies FirmwarePeripheral] : []),
+      ],
+      capturePinTiming: true,
     });
+    this.applyCircuitAnalogInputs();
+  }
+
+  private applyCircuitAnalogInputs(): void {
+    this.dividerInputs.clear();
+    this.queuedDividerInputs.clear();
+    for (const [pin, voltage] of this.analogSupplyInputs) {
+      this.firmware.setAnalogInputVoltage(pin, voltage);
+    }
+    for (const divider of this.configuredDividers) {
+      this.dividerInputs.set(divider.pin, divider);
+      this.firmware.setAnalogInputVoltage(divider.pin, dividerJunctionVoltage(divider));
+    }
+  }
+
+  setDividerResistance({ pin, upperOhms, lowerOhms, delayMs = 0 }: FirmwareDividerAdjustment): FirmwareCircuitRuntimeSnapshot {
+    const current = this.dividerInputs.get(pin);
+    if (!current) throw new RangeError("Select an analog input with a wired voltage divider.");
+    if (![upperOhms, lowerOhms].every((value) => Number.isFinite(value) && value > 0)) {
+      throw new RangeError("Both resistances must be greater than zero.");
+    }
+    const next = { ...current, upperOhms, lowerOhms };
+    const voltage = dividerJunctionVoltage(next);
+    if (delayMs === 0) {
+      this.firmware.setAnalogInputVoltage(pin, voltage);
+      this.queuedDividerInputs.delete(pin);
+      this.dividerInputs.set(pin, next);
+    } else {
+      const atUs = this.firmware.scheduleAnalogVoltageStep(pin, voltage, delayMs);
+      this.queuedDividerInputs.set(pin, { divider: next, atUs });
+    }
+    return this.snapshot();
   }
 
   run(): FirmwareCircuitRuntimeSnapshot {
+    if (this.edgeRun?.status === "waiting") this.firmware.clearPinTransition();
+    if (this.adcRun?.status === "waiting") this.firmware.clearAdcReading();
+    if (this.serialRun?.status === "waiting") this.firmware.clearSerialLine();
+    this.edgeRun = undefined;
+    this.adcRun = undefined;
+    this.serialRun = undefined;
+    this.running = true;
+    return this.snapshot();
+  }
+
+  runToEdge(condition: FirmwareEdgeCondition): FirmwareCircuitRuntimeSnapshot {
+    this.firmware.armPinTransition(condition.pin, condition.value);
+    this.adcRun = undefined;
+    this.serialRun = undefined;
+    this.edgeRun = { ...condition, status: "waiting" };
+    this.breakpointDeadlineUs = this.virtualTimeUs + FIRMWARE_EDGE_SEARCH_LIMIT_US;
+    this.running = true;
+    return this.snapshot();
+  }
+
+  runToAdc(condition: FirmwareAdcCondition): FirmwareCircuitRuntimeSnapshot {
+    const pin = condition.pin.trim().toUpperCase();
+    if (!/^A[0-5]$/u.test(pin)) throw new RangeError("ADC breakpoint pin must be A0 through A5");
+    this.firmware.armAdcReading(pin, condition.value);
+    this.edgeRun = undefined;
+    this.serialRun = undefined;
+    this.adcRun = { pin, value: condition.value, status: "waiting" };
+    this.breakpointDeadlineUs = this.virtualTimeUs + FIRMWARE_ADC_SEARCH_LIMIT_US;
+    this.running = true;
+    return this.snapshot();
+  }
+
+  runToSerial(text: string): FirmwareCircuitRuntimeSnapshot {
+    this.firmware.armSerialLine(text);
+    this.edgeRun = undefined;
+    this.adcRun = undefined;
+    this.serialRun = { text, status: "waiting" };
+    this.breakpointDeadlineUs = this.virtualTimeUs + FIRMWARE_SERIAL_SEARCH_LIMIT_US;
     this.running = true;
     return this.snapshot();
   }
 
   pause(): FirmwareCircuitRuntimeSnapshot {
+    if (this.edgeRun?.status === "waiting") {
+      this.firmware.clearPinTransition();
+      this.edgeRun = undefined;
+    }
+    if (this.adcRun?.status === "waiting") {
+      this.firmware.clearAdcReading();
+      this.adcRun = undefined;
+    }
+    if (this.serialRun?.status === "waiting") {
+      this.firmware.clearSerialLine();
+      this.serialRun = undefined;
+    }
     this.running = false;
     return this.snapshot();
   }
 
   reset(): FirmwareCircuitRuntimeSnapshot {
+    for (const tracker of this.lcdTrackers) tracker.peripheral?.setAddress(tracker.configuredAddress);
+    return this.restartFirmware();
+  }
+
+  restartWithLcdAddress(componentId: string, address: number): FirmwareCircuitRuntimeSnapshot {
+    const tracker = this.lcdTrackers.find((candidate) => candidate.componentId === componentId);
+    if (!tracker?.peripheral) throw new RangeError(`Unknown wired I²C display: ${componentId}`);
+    if (this.lcdTrackers.some((other) => other !== tracker && other.peripheral &&
+        (other.configuredAddress === address || other.peripheral.address === address))) {
+      throw new RangeError("This I²C address is already assigned to another display");
+    }
+    tracker.peripheral.setAddress(address);
+    return this.restartFirmware();
+  }
+
+  private restartFirmware(): FirmwareCircuitRuntimeSnapshot {
+    this.edgeRun = undefined;
+    this.adcRun = undefined;
+    this.serialRun = undefined;
     this.running = false;
     this.virtualTimeUs = 0;
     resetServoPulseTrackers(this.servoPulseTrackers);
     resetNeoPixelPulseTrackers(this.neoPixelPulseTrackers);
     resetDhtTrackers(this.dhtTrackers);
     resetHcSr04Trackers(this.hcSr04Trackers);
-    return this.toCircuitSnapshot(this.firmware.reset());
+    this.firmware.reset();
+    this.applyCircuitAnalogInputs();
+    return this.snapshot();
   }
 
   advanceMicroseconds(durationUs: number): FirmwareCircuitRuntimeSnapshot {
     validateAdvance(durationUs);
     if (!this.running) return this.snapshot();
-    const snapshot = this.firmware.advanceMicroseconds(durationUs);
-    this.virtualTimeUs += durationUs;
+    const advanceUs = this.edgeRun?.status === "waiting" || this.adcRun?.status === "waiting" || this.serialRun?.status === "waiting"
+      ? Math.min(durationUs, this.breakpointDeadlineUs - this.virtualTimeUs)
+      : durationUs;
+    const snapshot = this.firmware.advanceMicroseconds(advanceUs);
+    if (!this.firmware.matchedPinTransition && !this.firmware.matchedAdcReading && !this.firmware.matchedSerialLine) {
+      this.virtualTimeUs += advanceUs;
+    }
+    this.finishEdgeRun();
+    this.finishAdcRun();
+    this.finishSerialRun();
     return this.toCircuitSnapshot(snapshot);
+  }
+
+  scheduleButtonPulse(pin: string, durationMs: number): FirmwareCircuitRuntimeSnapshot {
+    if (!Number.isInteger(durationMs) || durationMs < 1 || durationMs > 5_000) {
+      throw new RangeError("Button pulse duration must be between 1 and 5000 milliseconds");
+    }
+    this.firmware.scheduleButtonPulse(pin, FIRMWARE_BUTTON_PULSE_LEAD_US, durationMs * 1_000);
+    return this.snapshot();
+  }
+
+  queueSerialText(text: string): FirmwareCircuitRuntimeSnapshot {
+    this.firmware.queueSerialText(text);
+    return this.snapshot();
+  }
+
+  scheduleAnalogStep(pin: string, value: number, delayMs: number): FirmwareCircuitRuntimeSnapshot {
+    this.requireDirectAnalogInput(pin);
+    this.firmware.scheduleAnalogStep(pin, value, delayMs);
+    return this.snapshot();
   }
 
   scheduleDigitalInput(
@@ -185,6 +350,7 @@ export class CompiledUnoFirmwareRuntime {
   ): FirmwareCircuitRuntimeSnapshot {
     if (atUs <= this.virtualTimeUs) {
       this.firmware.setDigitalInput(pin, value);
+      this.finishEdgeRun();
     } else {
       this.firmware.scheduleDigitalInput(atUs, pin, value);
     }
@@ -196,12 +362,24 @@ export class CompiledUnoFirmwareRuntime {
     pin: string,
     value: number,
   ): FirmwareCircuitRuntimeSnapshot {
+    this.requireDirectAnalogInput(pin);
     if (atUs <= this.virtualTimeUs) {
       this.firmware.setAnalogInput(pin, value);
     } else {
       this.firmware.scheduleAnalogInput(atUs, pin, value);
     }
     return this.snapshot();
+  }
+
+  private requireDirectAnalogInput(pin: string): void {
+    const channel = Number(pin.trim().toUpperCase().replace(/^A/u, ""));
+    const analog = unoAnalogPin(pin) ?? (Number.isInteger(channel) && channel >= 0 && channel <= 5 ? `A${channel}` : undefined);
+    if (analog && this.dividerInputs.has(analog)) {
+      throw new RangeError(`${analog} is driven by the wired voltage divider.`);
+    }
+    if (analog && this.analogSupplyInputs.has(analog)) {
+      throw new RangeError(`${analog} is connected to a regulated supply rail.`);
+    }
   }
 
   setUltrasonicDistance(
@@ -220,6 +398,31 @@ export class CompiledUnoFirmwareRuntime {
       throw new RangeError("HC-SR04 distance must be between 2 and 400 cm");
     }
     tracker.distanceCm = distanceCm;
+    return this.snapshot();
+  }
+
+  setUltrasonicEcho(componentId: string, enabled: boolean): FirmwareCircuitRuntimeSnapshot {
+    const tracker = this.hcSr04Trackers.find((candidate) => candidate.componentId === componentId);
+    if (!tracker) throw new RangeError(`Unknown HC-SR04 component: ${componentId}`);
+    if (typeof enabled !== "boolean") throw new RangeError("HC-SR04 echo setting must be boolean");
+    tracker.echoEnabled = enabled;
+    tracker.peripheral?.setEchoEnabled(enabled);
+    return this.snapshot();
+  }
+
+  setUltrasonicSkipNextEcho(componentId: string, queued: boolean): FirmwareCircuitRuntimeSnapshot {
+    const tracker = this.hcSr04Trackers.find((candidate) => candidate.componentId === componentId);
+    if (!tracker) throw new RangeError(`Unknown HC-SR04 component: ${componentId}`);
+    if (typeof queued !== "boolean") throw new RangeError("Skip next echo setting must be boolean");
+    tracker.peripheral?.setNextEchoSkipped(queued);
+    return this.snapshot();
+  }
+
+  setDhtChecksumFault(componentId: string, queued: boolean): FirmwareCircuitRuntimeSnapshot {
+    const tracker = this.dhtTrackers.find((candidate) => candidate.componentId === componentId);
+    if (!tracker) throw new RangeError(`Unknown DHT component: ${componentId}`);
+    if (typeof queued !== "boolean") throw new RangeError("DHT checksum fault setting must be boolean");
+    tracker.peripheral.setNextChecksumCorrupted(queued);
     return this.snapshot();
   }
 
@@ -269,12 +472,53 @@ export class CompiledUnoFirmwareRuntime {
     };
   }
 
+  private finishEdgeRun(): void {
+    if (this.edgeRun?.status !== "waiting") return;
+    const match = this.firmware.matchedPinTransition;
+    if (!match && this.virtualTimeUs < this.breakpointDeadlineUs) return;
+    if (match) this.virtualTimeUs = Math.max(this.virtualTimeUs, match.microseconds);
+    this.edgeRun = match
+      ? { ...this.edgeRun, status: "matched", atUs: match.microseconds }
+      : { ...this.edgeRun, status: "timeout" };
+    this.firmware.clearPinTransition();
+    this.running = false;
+  }
+
+  private finishAdcRun(): void {
+    if (this.adcRun?.status !== "waiting") return;
+    const match = this.firmware.matchedAdcReading;
+    if (!match && this.virtualTimeUs < this.breakpointDeadlineUs) return;
+    if (match) this.virtualTimeUs = match.completedAtUs;
+    this.adcRun = match
+      ? { ...this.adcRun, status: "matched", atUs: match.completedAtUs }
+      : { ...this.adcRun, status: "timeout" };
+    this.firmware.clearAdcReading();
+    this.running = false;
+  }
+
+  private finishSerialRun(): void {
+    if (this.serialRun?.status !== "waiting") return;
+    const match = this.firmware.matchedSerialLine;
+    if (!match && this.virtualTimeUs < this.breakpointDeadlineUs) return;
+    if (match) this.virtualTimeUs = match.microseconds;
+    this.serialRun = match
+      ? { ...this.serialRun, status: "matched", atUs: match.microseconds, cycle: match.cycle }
+      : { ...this.serialRun, status: "timeout" };
+    this.firmware.clearSerialLine();
+    this.running = false;
+  }
+
   private toCircuitSnapshot(
     snapshot: UnoFirmwareSnapshot,
   ): FirmwareCircuitRuntimeSnapshot {
+    for (const [pin, pending] of this.queuedDividerInputs) {
+      if (!this.firmware.hasPendingAnalogVoltageStep(pin)) {
+        this.dividerInputs.set(pin, pending.divider);
+        this.queuedDividerInputs.delete(pin);
+      }
+    }
     const pinValues = mapPinValues(snapshot);
     const pinModes = mapPinModes(snapshot);
-    observeServoPulses(this.servoPulseTrackers, snapshot);
     observeNeoPixelPulses(this.neoPixelPulseTrackers, snapshot);
     const componentState = mapComponentState(
       this.project,
@@ -307,15 +551,59 @@ export class CompiledUnoFirmwareRuntime {
       cycles: snapshot.cycles,
       virtualTimeUs: this.virtualTimeUs,
       pinModes,
+      ...(this.analogSupplyNets.size ? {
+        supplyVoltagesByNet: Object.fromEntries([...this.analogSupplyNets].flatMap(([id, { pin, voltage }]) =>
+          pinModes[pin] === "output" ? [] : [[id, voltage]]
+        ))
+      } : {}),
+      ...(snapshot.adcReadings ? { adcReadings: snapshot.adcReadings, adcChanges: snapshot.adcChanges } : {}),
+      ...(this.dividerInputs.size ? {
+        voltageDividers: [...this.dividerInputs.values()].map(divider => {
+          const queued = this.queuedDividerInputs.get(divider.pin);
+          return {
+            ...divider,
+            junctionVolts: dividerJunctionVoltage(divider),
+            ...(queued ? { queued: { upperOhms: queued.divider.upperOhms, lowerOhms: queued.divider.lowerOhms, atUs: queued.atUs } } : {}),
+          };
+        }),
+      } : {}),
       serialEvents,
-      pinTransitions: snapshot.transitions.map((event, sequence) => ({
-        sequence,
+      pinTransitions: (snapshot.pinTiming?.transitions ?? snapshot.transitions).map((event, index) => ({
+        sequence: snapshot.pinTiming?.transitions[index]?.sequence ?? index,
         pin: event.pin,
         cycle: event.cycle,
         atUs: event.microseconds,
         value: event.value,
       })),
+      truncatedPinHistories: snapshot.pinTiming?.truncatedPins,
+      edgeRun: this.edgeRun,
+      adcRun: this.adcRun,
+      serialRun: this.serialRun,
+      buttonPulses: snapshot.buttonPulses,
+      analogSteps: snapshot.analogSteps,
+      ultrasonicMeasurements: Object.fromEntries(this.hcSr04Trackers.flatMap((tracker) => {
+        const measurement = tracker.peripheral?.getMeasurement();
+        return measurement ? [[tracker.componentId, measurement] as const] : [];
+      })),
+      ultrasonicEchoSkips: this.hcSr04Trackers.filter((tracker) => tracker.peripheral?.nextEchoSkipped)
+        .map((tracker) => tracker.componentId),
+      dhtResponseFrames: Object.fromEntries(this.dhtTrackers.flatMap((tracker) => {
+        const frame = tracker.peripheral.getResponseFrame();
+        return frame ? [[tracker.componentId, frame] as const] : [];
+      })),
+      dhtChecksumFaults: this.dhtTrackers.filter((tracker) => tracker.peripheral.nextChecksumCorrupted)
+        .map((tracker) => tracker.componentId),
+      ...(snapshot.twiEvents?.length ? {
+        i2cCapture: { events: snapshot.twiEvents, droppedEvents: snapshot.droppedTwiEvents ?? 0 },
+      } : {}),
+      lcdAddresses: Object.fromEntries(this.lcdTrackers.flatMap((tracker) => tracker.peripheral
+        ? [[tracker.componentId, { configured: tracker.configuredAddress, device: tracker.peripheral.address }] as const]
+        : [])),
+      servoCommandHistory: Object.fromEntries(this.servoPulseTrackers.flatMap((tracker) => tracker.changes.length
+        ? [[tracker.componentId, { changes: tracker.changes.slice(), truncated: tracker.truncated }] as const]
+        : [])),
       partialSerialLine: snapshot.partialSerialLine,
+      serialReceiver: snapshot.serialReceiver,
       droppedEvents: snapshot.droppedEvents,
       capabilities: this.getCapabilities(),
     };
@@ -345,6 +633,7 @@ function collectProjectPeripherals(
         componentId: component.id,
         initialDistanceCm: configuredDistance,
         distanceCm: configuredDistance,
+        echoEnabled: true,
       };
       const triggerPin = explicitlyWiredSignalPin(
         project,
@@ -352,10 +641,11 @@ function collectProjectPeripherals(
         "trigger",
       );
       const echoPin = explicitlyWiredSignalPin(project, component, "echo");
-      const powered =
-        explicitlyWiredSupplyPin(project, component.id, "power") === "5V" &&
-        explicitlyWiredSupplyPin(project, component.id, "ground") === "GND";
-      if (triggerPin && echoPin && triggerPin !== echoPin && powered) {
+      const wiringReady = project.nets
+        ? !ultrasonicWiringIssue(project, component)
+        : explicitlyWiredSupplyPin(project, component.id, "power") === "5V" &&
+          explicitlyWiredSupplyPin(project, component.id, "ground") === "GND";
+      if (triggerPin && echoPin && triggerPin !== echoPin && wiringReady) {
         const peripheral = new HcSr04Peripheral({
           triggerPin,
           echoPin,
@@ -369,6 +659,7 @@ function collectProjectPeripherals(
     }
 
     if (componentType === "dht11" || componentType === "dht22") {
+      if (dhtWiringIssue(project, component)) continue;
       const signal = bindingForComponentPin(bindings, component.id, "signal");
       if (!signal) continue;
       const type = dhtType(component, componentType);
@@ -400,16 +691,20 @@ function collectProjectPeripherals(
     }
 
     if (componentType !== "lcd-1602-i2c") continue;
+    const configuredAddress = boundedI2cAddress(component.pins.address, 0x27);
+    const tracker: LcdPeripheralTracker = { componentId: component.id, configuredAddress };
+    lcdTrackers.push(tracker);
+    if (lcdWiringIssue(project, component.id)) continue;
     const sda = bindingForComponentPin(bindings, component.id, "sda")?.boardPin;
     const scl = bindingForComponentPin(bindings, component.id, "scl")?.boardPin;
-    if (sda !== "A4" || scl !== "A5") continue;
+    if (!project.nets && (sda !== "A4" || scl !== "A5")) continue;
     const peripheral = new Pcf8574Lcd1602Peripheral({
-      address: boundedI2cAddress(component.pins.address, 0x27),
+      address: configuredAddress,
       columns: boundedInteger(component.pins.columns, 16, 1, 40),
       rows: boundedInteger(component.pins.rows, 2, 1, 4),
     });
     peripherals.push(peripheral);
-    lcdTrackers.push({ componentId: component.id, peripheral });
+    tracker.peripheral = peripheral;
   }
 
   return { peripherals, dhtTrackers, hcSr04Trackers, lcdTrackers };
@@ -571,6 +866,7 @@ function applyHcSr04Targets(
       if (key.toLowerCase() === "targetdistancecm") delete state[key];
     }
     state.targetDistanceCm = tracker.distanceCm;
+    state.echoEnabled = tracker.echoEnabled;
     componentState[tracker.componentId] = state;
   }
 }
@@ -579,6 +875,8 @@ function resetHcSr04Trackers(trackers: HcSr04PeripheralTracker[]): void {
   for (const tracker of trackers) {
     tracker.distanceCm = tracker.initialDistanceCm;
     tracker.peripheral?.setDistanceCm(tracker.initialDistanceCm);
+    tracker.echoEnabled = true;
+    tracker.peripheral?.setEchoEnabled(true);
   }
 }
 
@@ -592,9 +890,9 @@ function applyLcdDisplays(
       const normalized = key.toLowerCase();
       if (normalized === "lasttext" || normalized === "backlight") delete state[key];
     }
-    const display = tracker.peripheral.snapshot();
-    if (display.displayChanged) state.lastText = display.text;
-    if (display.initialized) state.backlight = display.backlight;
+    const display = tracker.peripheral?.snapshot();
+    if (display?.displayChanged) state.lastText = display.text;
+    if (display?.initialized) state.backlight = display.backlight;
     componentState[tracker.componentId] = state;
   }
 }
@@ -618,16 +916,18 @@ function collectServoPulseTrackers(
       (component) => component.componentId.trim().toLowerCase() === "servo",
     )
     .map((component) => {
-      const boardPin = signalBindings.get(component.id)?.boardPin;
+      const boardPin = servoSupplyIssue(project, component.id) || servoSignalIssue(project, component)
+        ? undefined
+        : signalBindings.get(component.id)?.boardPin;
       return {
         componentId: component.id,
-        boardPin,
         transitionPin: boardPin
           ? transitionPinForBoardPin(boardPin)
           : undefined,
         risingAtUs: undefined,
         angle: undefined,
-        lastTransitionCycle: undefined,
+        changes: [],
+        truncated: false,
       };
     });
 }
@@ -641,39 +941,42 @@ function resetServoPulseTrackers(trackers: ServoPulseTracker[]): void {
   for (const tracker of trackers) {
     tracker.risingAtUs = undefined;
     tracker.angle = undefined;
-    tracker.lastTransitionCycle = undefined;
+    tracker.pulseWidthUs = undefined;
+    tracker.changes.length = 0;
+    tracker.truncated = false;
   }
 }
 
-function observeServoPulses(
+function observeServoGpio(
   trackers: ServoPulseTracker[],
-  snapshot: UnoFirmwareSnapshot,
+  event: FirmwareGpioEvent,
 ): void {
   for (const tracker of trackers) {
-    if (!tracker.transitionPin) continue;
-
-    for (const transition of snapshot.transitions) {
-      if (transition.pin !== tracker.transitionPin) continue;
-      if (
-        tracker.lastTransitionCycle !== undefined &&
-        transition.cycle <= tracker.lastTransitionCycle
-      )
-        continue;
-      tracker.lastTransitionCycle = transition.cycle;
-
-      if (transition.value) {
-        tracker.risingAtUs = transition.microseconds;
-        continue;
-      }
-
-      const risingAtUs = tracker.risingAtUs;
+    if (event.pin !== tracker.transitionPin) continue;
+    if (event.current.mode !== "output") {
       tracker.risingAtUs = undefined;
-      if (risingAtUs === undefined) continue;
-      const angle = servoAngleFromPulseWidth(
-        transition.microseconds - risingAtUs,
-      );
-      if (angle !== undefined) tracker.angle = angle;
+      continue;
     }
+    if (event.current.value === event.previous.value) continue;
+    if (event.current.value) {
+      tracker.risingAtUs = event.microseconds;
+      continue;
+    }
+    const risingAtUs = tracker.risingAtUs;
+    tracker.risingAtUs = undefined;
+    if (risingAtUs === undefined) continue;
+    const width = event.microseconds - risingAtUs;
+    const angle = servoAngleFromPulseWidth(width);
+    if (angle === undefined) continue;
+    if (tracker.angle !== angle) {
+      if (tracker.changes.length === MAX_RETAINED_SERVO_COMMANDS) {
+        tracker.changes.shift();
+        tracker.truncated = true;
+      }
+      tracker.changes.push({ pin: event.pin, cycle: event.cycle, atUs: event.microseconds, angle, pulseWidthUs: width });
+    }
+    tracker.angle = angle;
+    tracker.pulseWidthUs = width;
   }
 }
 
@@ -709,9 +1012,11 @@ function applyServoAngles(
   for (const tracker of trackers) {
     const state = componentState[tracker.componentId] ?? {};
     for (const key of Object.keys(state)) {
-      if (key.toLowerCase() === "angle") delete state[key];
+      const normalized = key.toLowerCase();
+      if (normalized === "angle" || normalized === "pulsewidthus") delete state[key];
     }
     if (tracker.angle !== undefined) state.angle = tracker.angle;
+    if (tracker.pulseWidthUs !== undefined) state.pulseWidthUs = tracker.pulseWidthUs;
     componentState[tracker.componentId] = state;
   }
 }
@@ -738,7 +1043,9 @@ function collectNeoPixelPulseTrackers(
         component.componentId.trim().toLowerCase() === "neopixel-strip",
     )
     .map((component) => {
-      const boardPin = signalBindings.get(component.id)?.boardPin;
+      const boardPin = neoPixelWiringIssue(project, component)
+        ? undefined
+        : signalBindings.get(component.id)?.boardPin;
       const pixelCount = boundedNeoPixelCount(component.pins.count);
       return {
         componentId: component.id,

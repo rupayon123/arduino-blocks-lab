@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ProgramStep, ProjectDocument } from "@abl/block-schema";
 import { catalog, starterProjects } from "@abl/catalog";
 import { createCircuitRuntime } from "./circuitRuntime";
+import { deleteCircuitWire } from "./circuitDocument";
 
 function createRuntimeFromProject(project: ProjectDocument) {
   return createCircuitRuntime({
@@ -16,6 +17,43 @@ function createRuntimeFromProject(project: ProjectDocument) {
 }
 
 describe("circuit runtime", () => {
+  it("uses each tone block's pitch and clears a timed tone during the following wait", () => {
+    const project = starterProjects.toneTiming;
+    const buzzer = project.components.find(part => part.componentId === "buzzer")!;
+    const runtime = createCircuitRuntime({ project, definitions: catalog.components });
+    const read = (operations: number, milliseconds?: number) =>
+      runtime.run(operations, milliseconds).componentState[buzzer.id]?.TONEFREQUENCY;
+    expect(read(10, 499)).toBe(440);
+    expect(read(10, 1)).toBe(0);
+    expect(read(10, 250)).toBe(880);
+  });
+
+  it.each(["tone-signal-wire", "tone-ground-wire"])("keeps the preview buzzer silent with %s open", wire => {
+    const project = deleteCircuitWire(starterProjects.toneTiming, wire);
+    const buzzer = project.components.find(part => part.componentId === "buzzer")!;
+    const runtime = createCircuitRuntime({ project, definitions: catalog.components });
+    const result = runtime.run(10, 100);
+    expect(result.componentState[buzzer.id]?.TONEFREQUENCY).toBeUndefined();
+    expect(result.serialLog).toContain(`tone ${buzzer.id}: 440Hz for 500ms`);
+  });
+
+  it("keeps a zero-duration tone until Stop tone and clears saved tone output on Reset", () => {
+    const starter = starterProjects.toneTiming;
+    const { id } = starter.components[0]!;
+    const program: ProgramStep[] = [
+      { kind: "tone", componentId: id, frequency: 880, duration: 0 },
+      { kind: "delay", ms: 1_000 },
+      { kind: "tone-stop", componentId: id },
+      { kind: "delay", ms: 100 }
+    ];
+    const runtime = createCircuitRuntime({ project: { ...starter, program }, definitions: catalog.components });
+    expect(runtime.run(10, 999).componentState[id]?.TONEFREQUENCY).toBe(880);
+    const savedState = runtime.getPersistedState();
+    expect(runtime.run(10, 1).componentState[id]?.TONEFREQUENCY).toBe(0);
+    runtime.reset(savedState);
+    expect(runtime.getSnapshot().componentState[id]?.TONEFREQUENCY).toBeUndefined();
+  });
+
   it("executes blink-style digital writes and delay timing", () => {
     const blinkLedId = starterProjects.blink.components[0]?.id;
     const project = {
@@ -81,6 +119,20 @@ describe("circuit runtime", () => {
     expect(snapshot.serialLog.join("\n")).toContain("servo");
   });
 
+  it("does not reuse a saved ADC value after the knob wire opens", () => {
+    const project = deleteCircuitWire(starterProjects.servoKnob, "servo-knob-wiper-wire");
+    const runtime = createCircuitRuntime({
+      project,
+      definitions: catalog.components,
+      initialState: { pinValues: { A0: 1023 }, running: false }
+    });
+
+    runtime.step();
+
+    expect(runtime.getSnapshot().pinValues).toMatchObject({ "9": 0 });
+    expect(runtime.getSnapshot().pinValues).not.toHaveProperty("A0");
+  });
+
   it("drives button-controlled LED behavior from input pin values", () => {
     const runtime = createRuntimeFromProject(starterProjects.buttonLed);
     const ledId = starterProjects.buttonLed.components[1]?.id;
@@ -101,10 +153,92 @@ describe("circuit runtime", () => {
     expect(releasedSnapshot.pinValues["8"]).toBe("LOW");
   });
 
+  it("uses one pin key when a Quick Preview session inherits firmware pin names", () => {
+    const runtime = createCircuitRuntime({
+      project: starterProjects.buttonLed,
+      definitions: catalog.components,
+      initialState: { pinValues: { D2: "HIGH", D8: "LOW", "8": "HIGH", A0: 256 }, running: false }
+    });
+
+    expect(runtime.getSnapshot().pinValues).toEqual({ "2": "HIGH", "8": "HIGH", A0: 256 });
+    runtime.step();
+    expect(runtime.getSnapshot().pinValues).toEqual({ "2": "HIGH", "8": "LOW", A0: 256 });
+  });
+
+  it("reads the internal pull-up after removing the button signal wire", () => {
+    const project = deleteCircuitWire(starterProjects.buttonLed, "button-input-wire");
+    const runtime = createRuntimeFromProject(project);
+
+    runtime.step();
+
+    const snapshot = runtime.getSnapshot();
+    expect(snapshot.serialLog.join("\n")).toContain("released");
+    expect(snapshot.pinValues["8"]).toBe("LOW");
+    expect(snapshot.pinValues).not.toHaveProperty("NC");
+  });
+
   it("allows multiple components to share power rails without a false shared-signal warning", () => {
     const snapshot = createRuntimeFromProject(starterProjects.buttonLed).getSnapshot();
 
     expect(snapshot.warnings).not.toContain("Board pin GND is connected by multiple signals.");
+  });
+
+  it.each(["weather-dht-ground-wire", "weather-dht-signal-wire"])("reports a DHT read failure in Quick Preview with %s open", (wire) => {
+    const project = deleteCircuitWire(starterProjects.dhtDisplay, wire);
+    const runtime = createCircuitRuntime({ project, definitions: catalog.components });
+    const serial = runtime.run(15, 100).serialLog.join("\n");
+
+    expect(serial).toContain("no sensor response");
+    expect(serial).not.toContain("_humidity:");
+  });
+
+  it.each(["ultrasonic-power-wire", "ultrasonic-trigger-wire", "ultrasonic-echo-wire"])("reports no echo in Quick Preview with %s open", (wire) => {
+    const project = deleteCircuitWire(starterProjects.ultrasonicDistance, wire);
+    const runtime = createCircuitRuntime({ project, definitions: catalog.components });
+    const snapshot = runtime.step();
+
+    expect(snapshot.serialLog).toEqual(["distance_cm: no echo"]);
+  });
+
+  it("keeps DHT serial readings but clears stale LCD output when an LCD wire is open", () => {
+    const project = deleteCircuitWire(starterProjects.dhtDisplay, "weather-lcd-ground-wire");
+    const display = project.components.find((component) => component.componentId === "lcd-1602-i2c")!;
+    const runtime = createCircuitRuntime({ project, definitions: catalog.components,
+      initialState: { componentState: { [display.id]: { lastText: "Old text" } } }
+    });
+    const snapshot = runtime.run(15, 100);
+    expect(snapshot.serialLog.join("\n")).toContain("_humidity:");
+    expect(snapshot.componentState[display.id]?.LASTTEXT).toBeUndefined();
+    expect(snapshot.componentState[display.id]?.lastText).toBeUndefined();
+  });
+
+  it.each(["neopixel-power-wire", "neopixel-data-wire"])("keeps the NeoPixel instruction on D5 with %s open", (wire) => {
+    const project = deleteCircuitWire(starterProjects.neopixelAnimation, wire);
+    const strip = project.components[0]!;
+    const runtime = createCircuitRuntime({ project, definitions: catalog.components,
+      initialState: { componentState: { [strip.id]: { NEOPIXEL: "rgb(255, 20, 20)" } } }
+    });
+    const snapshot = runtime.step();
+
+    expect(snapshot.pinValues["5"]).toBe("rgb(24, 160, 120)");
+    expect(snapshot.componentState[strip.id]).not.toHaveProperty("NEOPIXEL");
+  });
+
+  it.each([
+    "servo-knob-servo-power-wire", "servo-knob-servo-ground-wire", "servo-knob-signal-wire"
+  ])("keeps sending commands on D9 when %s is open", (wire) => {
+    const project = deleteCircuitWire(starterProjects.servoKnob, wire);
+    const servo = project.components.find((component) => component.componentId === "servo")!;
+    const runtime = createCircuitRuntime({
+      project, definitions: catalog.components,
+      initialState: { componentState: { [servo.id]: { ANGLE: 77, pulseWidthUs: 1200 } } }
+    });
+    runtime.setInput("A0", 1023);
+    const snapshot = runtime.step();
+
+    expect(snapshot.pinValues["9"]).toBe(180);
+    expect(snapshot.componentState[servo.id]).not.toHaveProperty("ANGLE");
+    expect(snapshot.componentState[servo.id]).not.toHaveProperty("pulseWidthUs");
   });
 
   it("records unsupported blocks but keeps moving", () => {

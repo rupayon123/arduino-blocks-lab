@@ -22,7 +22,7 @@
     "dev:web": "npm run dev -w @abl/web",
     "dev:agent": "npm run dev -w @abl/agent",
     "agent": "node scripts/launch-agent.mjs",
-    "agent:preflight": "node scripts/agent-preflight.mjs",
+    "agent:preflight": "tsx scripts/agent-preflight.mjs",
     "build": "npm run build --workspaces --if-present",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -45,7 +45,7 @@
     "monaco-editor": "^0.53.0",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
-    "ws": "^8.18.3",
+    "ws": "^8.23.0",
     "zod": "^4.1.11"
   },
   "devDependencies": {

@@ -20,9 +20,11 @@
 
 Arduino Blocks Lab helps a first-time maker move from visual blocks to generated Arduino C++, a virtual circuit, and a real Arduino. It is inspired by the friendliness of LEGO SPIKE and Tinkercad, while keeping the code, firmware identity, and local upload process visible.
 
+For a first classroom session, use the [15-minute Blink teacher and IT pilot](docs/classroom-pilot.md).
+
 ## Start with a working project
 
-Choose **New Project** to see seven complete examples:
+Choose **New Project** to see complete examples:
 
 - Blink
 - External LED + Resistor
@@ -31,6 +33,9 @@ Choose **New Project** to see seven complete examples:
 - Distance Meter
 - Weather LCD
 - NeoPixel Glow
+- Serial Echo
+- Voltage Divider
+- Tone Timing
 
 There is also a real blank-project option for learners who want to add the board, parts, wiring, and blocks themselves. The workbench includes Blockly, live Arduino C++ generation, a visual wiring canvas, wiring diagnostics and repair suggestions, guided lessons, build guides, autosave, project files, and shareable project links.
 
@@ -43,7 +48,9 @@ The two simulation choices answer different questions:
 
 The compiled runtime supports run, pause, step, reset, speed control, digital and analog inputs, GPIO state, and timestamped sketch serial output. Button LED exposes the pull-up button as Pressed/Released; Servo Knob reconstructs its commanded angle from real D9 pulses; Weather responds on the compiled DHT22 wire protocol and decodes the real PCF8574/HD44780 I2C stream; NeoPixel decodes every GRB pixel from the real 800 kHz D5 pulse train.
 
-This is deliberately **Uno-first**. The exact firmware path models the Uno CPU, GPIO, ADC, timers/PWM observations, USART, DHT11/DHT22, PCF8574-backed HD44780 LCDs, WS2812/NeoPixel frames, and Arduino Servo command pulses needed by the seven verified starters. It does not calculate voltage, current, component damage, breadboard parasitics, or every component protocol. Nano, Mega, additional boards, broader hardware packs, and Wokwi export remain useful planning/preview paths, but they do not currently have the same exact compiled-firmware fidelity claim.
+This is deliberately **Uno-first**. The exact firmware path models the Uno CPU, GPIO, ADC, timers/PWM observations, USART, DHT11/DHT22, PCF8574-backed HD44780 LCDs, WS2812/NeoPixel frames, and Arduino Servo command pulses needed by the seven verified starters. It also models ideal, unloaded two-resistor dividers on fixed Uno rails. Arbitrary circuit voltages, current, component damage and breadboard parasitics are outside that model. Nano, Mega, additional boards, broader hardware packs, and Wokwi export remain useful planning/preview paths, but they do not currently have the same exact compiled-firmware fidelity claim.
+
+In **Test → Compiled firmware → Pin timing**, select an Uno header to see its recent digital transitions, pulse widths, cycle frequency, and duty cycle. Duty cycle is the percentage of the last complete cycle the pin spent HIGH. Start with D13 on the Blink example, or select another pin to inspect simulated inputs and outputs. Choose **Compare with** to align an input and output on a shared time axis. Use **Run to edge** to pause on the next rising or falling transition of the selected pin. Use markers A and B to measure elapsed simulated time between two edges. Each selected pin contributes its latest 25 edges to the marker list. Choose **Zoom to markers** to view older selected edges on the waveform. **Lessons → First Blink** opens Quick Preview for an offline edit, test, and export activity. **Lessons → Button Switch** includes a guided timing exercise and a downloadable build guide for classrooms without boards. **Lessons → PWM Duty Cycle** compares two outputs, then lets students edit one to match the other using the local compiler. In compiled Test, use **Queue press** on a virtual button to schedule a repeatable press and automatic release. Export the selected signals as CSV for cycle counts and virtual timestamps, or as VCD for a waveform viewer. VCD time starts at the first retained edge. Pin timing keeps a separate reserve for each pin so busy signals do not overwrite all of a quieter pin’s transitions.
 
 ## Compile and upload a real Uno
 
@@ -79,7 +86,7 @@ Run the hardware preflight after starting the agent:
 npm run agent:preflight
 ```
 
-`READY_FOR_REAL_UPLOAD_TEST=1` means Arduino CLI, the agent, and a recognized connected board are ready for a physical upload attempt. A port shown only as unidentified is a manual choice, not proof that it is an Arduino.
+`READY_FOR_REAL_UPLOAD_TEST=1` means the paired helper passed the Uno compiler setup build, started AVRDUDE, and detected a recognized Uno on a serial port. The classroom bench test still needs the exact sketch, the selected port, and local upload approval.
 
 ## Installable web app and offline boundary
 
@@ -133,19 +140,24 @@ npm test
 npm run build
 ```
 
-Compile and execute the seven golden Uno projects against Arduino CLI and the AVR runtime:
+Compile and execute the nine golden Uno projects against Arduino CLI and the AVR runtime:
 
 ```bash
 npx tsx scripts/verify-golden-firmware.mts
 ```
 
-That golden command requires Arduino CLI plus the pinned AVR core and libraries described in [docs/agent-setup.md](docs/agent-setup.md). It verifies Blink, External LED, Button LED, Servo Knob, HC-SR04, DHT22 + I2C LCD, and NeoPixel behavior from real compiled HEX.
+That command runs the same compiler bridge as the app and checks the [golden project contracts](docs/golden-project-contracts.md) from the returned HEX. It compares Button LED, Servo Knob, and Voltage Divider against Quick Preview. It requires Arduino CLI plus the pinned AVR core and libraries in [docs/agent-setup.md](docs/agent-setup.md). Set `ARDUINO_CLI` to select the CLI executable. On Apple Silicon, supply the same native GCC and Ctags environment as the desktop helper to test the native toolchain profile.
 
 ## Current proof and release boundary
 
-The web build, automated suites, desktop package/smoke checks, and seven-project compile-to-HEX simulator verification can be run in this workspace. **No physical Arduino Uno is currently connected here, so a real USB flash and on-board behavior have not been proved in this workspace.** Plugging in a board and completing the confirmation/upload/device-observation gate is still required.
+The web build, automated suites, desktop package/smoke checks, and nine-project compile-to-HEX simulator verification can be run in this workspace. **No physical Arduino Uno is currently connected here, so a real USB flash and on-board behavior have not been proved in this workspace.** Plugging in a board and completing the confirmation/upload/device-observation gate is still required.
 
 The current changes have also not been publicly published. The repository contains a GitHub Pages workflow, but a hosted release must be built and verified from the intended published commit. The desktop ZIP now includes the verified Blocks Lab icon and license payloads; it still needs Developer ID signing, Apple notarization, and fresh signed-artifact validation before it can be presented as a public macOS release.
+
+The non-substitutable evidence gates are tracked in
+[the release checklist](docs/release-checklist.md). An unavailable hardware,
+signing, license, or publication gate is a release blocker rather than a reason
+to relabel local development evidence as product signoff.
 
 ## Open source and extensions
 

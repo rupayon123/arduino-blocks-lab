@@ -1,5 +1,8 @@
 import { agentRpc, type AgentResponse, type AgentRpcOptions } from "./agentClient";
 
+export const NATIVE_UNO_TOOLCHAIN_PROFILE = "arduino-cli-1.5.1/arduino-avr-1.8.8/native-avr-gcc-15.1.0-ctags-5.8-arduino11";
+export const NATIVE_UNO_COMPILER_VERSION = "15.1.0";
+
 export const COMPILER_CONTRACT_VERSION = "1.0.0" as const;
 export const LOCAL_AGENT_COMPILE_RPC_METHOD = "compiler.compile" as const;
 export const LOCAL_AGENT_COMPILER_DESCRIBE_RPC_METHOD = "compiler.describe" as const;
@@ -96,6 +99,7 @@ export interface LocalAgentCompilerCapabilities {
 export type CompileFaultCode =
   | "cancelled"
   | "offline"
+  | "compiler-unavailable"
   | "unsupported-target"
   | "unsupported-library"
   | "invalid-request"
@@ -134,6 +138,7 @@ const WINDOWS_ABSOLUTE_PATH_PATTERN = /^[a-z]:[\\/]/iu;
 const MAX_SKETCH_BYTES = 512 * 1024;
 const MAX_FIRMWARE_HEX_BYTES = 256 * 1024;
 const MAX_ARTIFACT_DIAGNOSTICS = 64;
+const UNO_FLASH_BYTES = 32 * 1024;
 
 export async function sha256Text(value: string): Promise<string> {
   const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
@@ -171,7 +176,7 @@ export function validateCompileRequest(request: CompileRequest): void {
   if (!FQBN_PATTERN.test(request.fqbn)) {
     throw new CompileFault("invalid-request", `Invalid Arduino FQBN: ${request.fqbn}`);
   }
-  if (!TOOLCHAIN_PROFILE_PATTERN.test(request.toolchainProfile)) {
+  if (request.toolchainProfile !== NATIVE_UNO_TOOLCHAIN_PROFILE && !TOOLCHAIN_PROFILE_PATTERN.test(request.toolchainProfile)) {
     throw new CompileFault("invalid-request", "A pinned Arduino CLI and AVR toolchain profile is required.");
   }
   if (request.libraries.length > 16) throw new CompileFault("invalid-request", "At most 16 pinned libraries are supported.");
@@ -206,6 +211,16 @@ export function validateFirmwareArtifact(request: CompileRequest, artifact: unkn
   }
   if (!artifact.manifest.core.trim() || !artifact.manifest.coreVersion.trim()) {
     invalidArtifact("Artifact core identity is incomplete.");
+  }
+
+  if (
+    request.toolchainProfile === NATIVE_UNO_TOOLCHAIN_PROFILE &&
+    (artifact.manifest.compiler !== "avr-g++" ||
+      artifact.manifest.compilerVersion !== NATIVE_UNO_COMPILER_VERSION ||
+      artifact.manifest.core !== "arduino:avr" ||
+      artifact.manifest.coreVersion !== "1.8.8")
+  ) {
+    invalidArtifact("Artifact compiler identity does not match the pinned native Uno profile.");
   }
 
   const expectedLibraries = Object.fromEntries(request.libraries.map((library) => [library.name, library.version]));
@@ -270,7 +285,7 @@ export async function describeLocalAgentCompiler(
   options: Pick<AgentRpcOptions, "signal"> = {}
 ): Promise<LocalAgentCompilerCapabilities> {
   const response = await rpc(LOCAL_AGENT_COMPILER_DESCRIBE_RPC_METHOD, undefined, {
-    timeoutMs: 30_000,
+    timeoutMs: 75_000,
     maxAttempts: 1,
     signal: options.signal
   });
@@ -408,7 +423,9 @@ function parseLocalAgentCompilerCapabilities(value: unknown): LocalAgentCompiler
       typeof target.fqbn !== "string" ||
       target.fqbn !== "arduino:avr:uno" ||
       typeof target.toolchainProfile !== "string" ||
-      !TOOLCHAIN_PROFILE_PATTERN.test(target.toolchainProfile) ||
+      (target.toolchainProfile !== NATIVE_UNO_TOOLCHAIN_PROFILE && !TOOLCHAIN_PROFILE_PATTERN.test(target.toolchainProfile)) ||
+      (target.toolchainProfile === NATIVE_UNO_TOOLCHAIN_PROFILE &&
+        target.compilerVersion !== NATIVE_UNO_COMPILER_VERSION) ||
       target.compiler !== "avr-g++" ||
       typeof target.compilerVersion !== "string" ||
       !PINNED_VERSION_PATTERN.test(target.compilerVersion) ||
@@ -470,7 +487,7 @@ function compileFaultFromAgentResponse(response: AgentResponse<unknown>): Compil
     case "COMPILER_PROTOCOL_ERROR":
       return new CompileFault("artifact-invalid", message);
     case "COMPILER_UNAVAILABLE":
-      return new CompileFault("offline", message, { retriable: true });
+      return new CompileFault("compiler-unavailable", message, { retriable: true });
     case "AGENT_BUSY":
     case "RATE_LIMITED":
     case "COMPILER_OUTPUT_LIMIT":
@@ -490,6 +507,7 @@ function validateIntelHex(source: string): void {
 
   let sawData = false;
   let sawEndOfFile = false;
+  let addressBase = 0;
   for (const [index, line] of lines.entries()) {
     if (sawEndOfFile) invalidArtifact(`Intel HEX record follows EOF at line ${index + 1}.`);
     if (!INTEL_HEX_PATTERN.test(line) || (line.length - 1) % 2 !== 0) {
@@ -506,17 +524,28 @@ function validateIntelHex(source: string): void {
     }
     const address = ((bytes[1] ?? 0) << 8) | (bytes[2] ?? 0);
     const recordType = bytes[3];
+    const data = bytes.slice(4, 4 + byteCount);
     switch (recordType) {
-      case 0x00:
-        sawData = true;
+      case 0x00: {
+        const start = addressBase + address;
+        const end = start + byteCount;
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end > UNO_FLASH_BYTES) {
+          invalidArtifact(`Intel HEX data exceeds the ${UNO_FLASH_BYTES}-byte Arduino Uno flash at line ${index + 1}.`);
+        }
+        if (byteCount > 0) sawData = true;
         break;
+      }
       case 0x01:
         if (byteCount !== 0 || address !== 0) invalidArtifact(`Invalid Intel HEX EOF record at line ${index + 1}.`);
         sawEndOfFile = true;
         break;
       case 0x02:
+        if (byteCount !== 2 || address !== 0) invalidArtifact(`Invalid Intel HEX address record at line ${index + 1}.`);
+        addressBase = (((data[0] ?? 0) << 8) | (data[1] ?? 0)) << 4;
+        break;
       case 0x04:
         if (byteCount !== 2 || address !== 0) invalidArtifact(`Invalid Intel HEX address record at line ${index + 1}.`);
+        addressBase = (((data[0] ?? 0) << 8) | (data[1] ?? 0)) * 0x1_0000;
         break;
       case 0x03:
       case 0x05:

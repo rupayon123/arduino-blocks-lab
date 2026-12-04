@@ -5,6 +5,7 @@ import type {
   ProgramStep,
   ProjectDocument
 } from "@abl/block-schema";
+import { idealUnoAdcCounts, idealUnoAnalogSupplyInputs, unoAnalogReadPin } from "./electricalSafety";
 import type { WiringDiagnostic } from "./wiringDiagnostics";
 import type { WiringCanvasConnection, WiringCanvasModel, WiringCanvasPinKind, WiringCanvasStatus } from "./wiringCanvas";
 import { unsupportedWokwiBoard, unsupportedWokwiComponents } from "./wokwiExport";
@@ -371,6 +372,13 @@ function eventFromStep(step: ProgramStep, index: number, project: ProjectDocumen
         detail: "The board holds the current circuit state before the next block runs.",
         tone: "wait"
       };
+    case "serial-echo":
+      return {
+        id,
+        title: "Echo incoming serial",
+        detail: "Run compiled firmware and send a message from Sketch Serial to see it echoed.",
+        tone: "serial"
+      };
     case "serial-print":
       return {
         id,
@@ -544,7 +552,8 @@ export function simulateBenchReadings(test: CircuitStudioBenchTest, values: Reco
     case "serial-print":
       return [reading("serial", "Serial Monitor", metadataText(simulation, "text", ""), "serial")];
     case "analog-serial": {
-      const analog = Math.round(clamp(controlNumber(values, "analog", 512), 0, 1023));
+      const fixedCounts = simulation.metadata.fixedCounts;
+      const analog = typeof fixedCounts === "number" ? fixedCounts : Math.round(clamp(controlNumber(values, "analog", 512), 0, 1023));
       return [reading("serial", "Serial Monitor", `${metadataText(simulation, "componentLabel", "Analog input")}: ${analog}`, "serial")];
     }
     case "digital-serial": {
@@ -889,7 +898,7 @@ function simulationFromStep(step: ProgramStep, project: ProjectDocument): Circui
   }
 }
 
-function benchTestFromStep(step: ProgramStep, index: number, project: ProjectDocument, connections: WiringCanvasConnection[]): CircuitStudioBenchTest | undefined {
+function benchTestFromStep(step: ProgramStep, index: number, project: ProjectDocument, connections: WiringCanvasConnection[], analogSupplies: ReadonlyMap<string, number>): CircuitStudioBenchTest | undefined {
   const id = `bench-${index}-${step.kind}`;
   const simulation = simulationFromStep(step, project);
   if (!simulation) return undefined;
@@ -921,7 +930,20 @@ function benchTestFromStep(step: ProgramStep, index: number, project: ProjectDoc
         expected: `${JSON.stringify(step.value)} should print${step.newline === false ? "" : " on its own line"}.`,
         tone: "serial"
       });
-    case "read-analog-serial":
+    case "read-analog-serial": {
+      const pin = unoAnalogReadPin(step.pin);
+      const volts = pin ? analogSupplies.get(pin) : undefined;
+      if (pin && volts !== undefined) {
+        const counts = idealUnoAdcCounts(volts);
+        return withReadings({
+          id,
+          title: `Read the rail on ${pin}`,
+          setup: `Set ${pin} to INPUT and run the sketch.`,
+          expected: `With a 5 V reference, ${volts} V gives ${counts} counts.`,
+          tone: "serial",
+          simulation: { kind: "analog-serial", controls: [], metadata: { componentLabel: step.label ?? pin, fixedCounts: counts } }
+        });
+      }
       return create({
         id,
         title: `Move ${componentLabel(project, step.componentId)}`,
@@ -929,6 +951,7 @@ function benchTestFromStep(step: ProgramStep, index: number, project: ProjectDoc
         expected: `${componentLabel(project, step.componentId)} readings should stream as changing serial values.`,
         tone: "serial"
       });
+    }
     case "read-digital-serial":
       return create({
         id,
@@ -1052,8 +1075,9 @@ function benchTestFromStep(step: ProgramStep, index: number, project: ProjectDoc
 }
 
 function createBenchTests(project: ProjectDocument, connections: WiringCanvasConnection[]) {
+  const analogSupplies = idealUnoAnalogSupplyInputs(project);
   return project.program
-    .map((step, index) => benchTestFromStep(step, index, project, connections))
+    .map((step, index) => benchTestFromStep(step, index, project, connections, analogSupplies))
     .filter((test): test is CircuitStudioBenchTest => Boolean(test))
     .slice(0, 6);
 }
@@ -1153,10 +1177,10 @@ function createSimulatorPlan(input: CircuitStudioInput, benchTests: CircuitStudi
 
   return {
     tone,
-    title: tone === "ready" ? "Ready to simulate" : tone === "blocked" ? "Fix before simulating" : "Partial simulator plan",
+    title: tone === "ready" ? "Circuit checks passed" : tone === "blocked" ? "Circuit changes needed" : "Review circuit coverage",
     detail:
       tone === "ready"
-        ? "The wiring, Wokwi export, and bench checks line up for a virtual test."
+        ? "Wiring, Wokwi export, and virtual bench checks passed."
         : tone === "blocked"
           ? "Repair the circuit checks first so the simulator matches the real build."
           : "Some pieces are ready now; review the notes before trusting the virtual result.",

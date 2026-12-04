@@ -1,5 +1,6 @@
 import type { PinValue, SimulationState } from "@abl/block-schema";
 import { createCircuitRuntime, type CircuitRuntimeController, type CircuitRuntimeSnapshot } from "../circuitRuntime";
+import type { DividerAdjustment, DividerResistance } from "../electricalSafety";
 import {
   MAXIMUM_SIMULATION_SPEED,
   MINIMUM_SIMULATION_SPEED,
@@ -25,6 +26,9 @@ const MAX_REAL_DELTA_US = 3_600_000_000;
 const MAX_SERIAL_EVENTS = 1_000;
 const MAX_TRACE_EVENTS = 2_048;
 const DEFAULT_TRACE_SEED = 0x41_42_4c_31;
+
+type ScheduledDividerChange = { atUs: number; sequence: number; adjustment: DividerResistance };
+type ScheduledChange = ScheduledSimulationInput | ScheduledDividerChange;
 
 function normalizeSeed(seed: number | undefined): number {
   if (seed === undefined || !Number.isFinite(seed)) return DEFAULT_TRACE_SEED;
@@ -147,7 +151,7 @@ export class DeterministicSimulationRuntime {
   private speedPermille: number;
   private speedRemainder = 0;
   private nextInputSequence = 1;
-  private scheduledInputs: ScheduledSimulationInput[] = [];
+  private scheduledChanges: ScheduledChange[] = [];
   private nextSerialSequence = 1;
   private serialEvents: SimulationSerialEvent[] = [];
   private previousSerialLog: string[] = [];
@@ -246,6 +250,18 @@ export class DeterministicSimulationRuntime {
     return this.getSnapshot();
   }
 
+  finishWait(): SimulationSnapshot {
+    this.assertActive();
+    if (this.lifecycle !== "paused" || this.rawSnapshot.delayRemainingMs <= 0) return this.getSnapshot();
+
+    const durationUs = Math.max(1, Math.round(this.rawSnapshot.delayRemainingMs * 1_000));
+    this.appendTrace("finish-wait", { durationUs });
+    this.advanceVirtualTime(durationUs, 1, true, true);
+    this.runtime.pause();
+    this.rawSnapshot = this.runtime.getSnapshot();
+    return this.getSnapshot();
+  }
+
   reset(state?: SimulationState): SimulationSnapshot {
     this.assertActive();
     this.runtime.reset(state);
@@ -253,7 +269,7 @@ export class DeterministicSimulationRuntime {
     this.lifecycle = "ready";
     this.virtualTimeUs = 0;
     this.speedRemainder = 0;
-    this.scheduledInputs = [];
+    this.scheduledChanges = [];
     this.serialEvents = [];
     this.nextSerialSequence = 1;
     this.previousSerialLog = [];
@@ -263,6 +279,33 @@ export class DeterministicSimulationRuntime {
       restoredPinCount: Object.keys(state?.pinValues ?? {}).length
     });
     return this.getSnapshot();
+  }
+
+  setDividerResistance({ delayMs = 0, ...adjustment }: DividerAdjustment): SimulationSnapshot {
+    this.assertActive();
+    const delay = normalizeNonNegativeInteger(delayMs, "delayMs");
+    const atUs = normalizeNonNegativeInteger(this.virtualTimeUs + delay * 1_000, "divider change time");
+    this.runtime.validateDividerResistance(adjustment);
+    this.scheduledChanges = this.scheduledChanges.filter(change =>
+      !("adjustment" in change) || change.adjustment.pin !== adjustment.pin);
+    if (delay === 0) {
+      this.applyDividerChange(adjustment);
+    } else {
+      this.enqueueChange({ atUs, sequence: this.nextInputSequence++, adjustment });
+      this.appendTrace("divider-resistance-scheduled", { ...adjustment, atUs });
+    }
+    return this.getSnapshot();
+  }
+
+  private applyDividerChange(adjustment: DividerResistance) {
+    this.runtime.setDividerResistance(adjustment);
+    this.rawSnapshot = this.runtime.getSnapshot();
+    this.appendTrace("divider-resistance-changed", adjustment);
+  }
+
+  private enqueueChange(change: ScheduledChange) {
+    this.scheduledChanges.push(change);
+    this.scheduledChanges.sort((left, right) => left.atUs - right.atUs || left.sequence - right.sequence);
   }
 
   setSpeed(requestedSpeed: number): SimulationSnapshot {
@@ -289,8 +332,7 @@ export class DeterministicSimulationRuntime {
       target: cloneTarget(target),
       value
     };
-    this.scheduledInputs.push(input);
-    this.scheduledInputs.sort((left, right) => left.atUs - right.atUs || left.sequence - right.sequence);
+    this.enqueueChange(input);
     this.appendTrace("input-scheduled", {
       atUs: input.atUs,
       id: input.id,
@@ -304,10 +346,10 @@ export class DeterministicSimulationRuntime {
 
   cancelInput(inputId: string): boolean {
     this.assertActive();
-    const index = this.scheduledInputs.findIndex((input) => input.id === inputId);
+    const index = this.scheduledChanges.findIndex((input) => "id" in input && input.id === inputId);
     const cancelled = index >= 0;
     if (cancelled) {
-      this.scheduledInputs.splice(index, 1);
+      this.scheduledChanges.splice(index, 1);
     }
     this.appendTrace("input-cancelled", { cancelled, inputId });
     return cancelled;
@@ -318,15 +360,27 @@ export class DeterministicSimulationRuntime {
   }
 
   getSnapshot(): SimulationSnapshot {
+    const queuedDividers = new Map(this.scheduledChanges.flatMap(change => {
+      if (!("adjustment" in change)) return [];
+      const { pin, upperOhms, lowerOhms } = change.adjustment;
+      return [[pin, { upperOhms, lowerOhms, atUs: change.atUs }] as const];
+    }));
+    const quickDividers = Object.fromEntries(Object.entries(this.rawSnapshot.quickDividers ?? {}).map(([id, divider]) => {
+      const queued = queuedDividers.get(divider.pin);
+      return [id, { ...divider, ...(queued && { queued }) }];
+    }));
     return {
       lifecycle: this.lifecycle,
       running: this.lifecycle === "running",
       virtualTimeUs: this.virtualTimeUs,
       speed: this.speed,
       pins: { ...this.rawSnapshot.pinValues },
+      pinOutputs: { ...this.rawSnapshot.pinOutputs },
+      ...(this.rawSnapshot.supplyVoltagesByNet ? { supplyVoltagesByNet: { ...this.rawSnapshot.supplyVoltagesByNet } } : {}),
+      quickDividers,
       components: cloneComponentState(this.rawSnapshot.componentState),
       serial: this.serialEvents.map((event) => ({ ...event })),
-      pendingInputs: this.scheduledInputs.map(cloneScheduledInput),
+      pendingInputs: this.scheduledChanges.filter(change => "id" in change).map(cloneScheduledInput),
       stepIndex: this.rawSnapshot.stepIndex,
       delayRemainingMs: this.rawSnapshot.delayRemainingMs,
       halted: this.rawSnapshot.halted,
@@ -357,7 +411,7 @@ export class DeterministicSimulationRuntime {
   dispose(): SimulationSnapshot {
     if (this.lifecycle !== "disposed") {
       this.runtime.pause();
-      this.scheduledInputs = [];
+      this.scheduledChanges = [];
       this.lifecycle = "disposed";
       this.rawSnapshot = this.runtime.getSnapshot();
       this.appendTrace("disposed", {});
@@ -365,23 +419,30 @@ export class DeterministicSimulationRuntime {
     return this.getSnapshot();
   }
 
-  private advanceVirtualTime(virtualDeltaUs: number, maxOperations: number, forceExecution: boolean): void {
+  private advanceVirtualTime(virtualDeltaUs: number, maxOperations: number, forceExecution: boolean, waitOnly = false): void {
     const targetTimeUs = this.virtualTimeUs + virtualDeltaUs;
     if (!Number.isSafeInteger(targetTimeUs)) {
       throw new RangeError("Virtual simulation time exceeded the safe integer range.");
     }
 
     let operationsRemaining = maxOperations;
+    const advanceSegment = (atUs: number) => {
+      // A scheduled input splits a wait into segments. Each segment can consume
+      // delay time once, and no segment may execute the next program block.
+      const budget = waitOnly ? Number(this.rawSnapshot.delayRemainingMs > 0) : operationsRemaining;
+      const finishAtBoundary = waitOnly && atUs === targetTimeUs;
+      operationsRemaining = this.executeSegment(atUs, budget, forceExecution, finishAtBoundary);
+    };
     this.applyDueInputs(this.virtualTimeUs);
 
-    while (this.scheduledInputs[0] && this.scheduledInputs[0].atUs <= targetTimeUs) {
-      const nextInputTime = this.scheduledInputs[0].atUs;
-      operationsRemaining = this.executeSegment(nextInputTime, operationsRemaining, forceExecution);
+    while (this.scheduledChanges[0] && this.scheduledChanges[0].atUs <= targetTimeUs) {
+      const nextInputTime = this.scheduledChanges[0].atUs;
+      advanceSegment(nextInputTime);
       this.virtualTimeUs = nextInputTime;
       this.applyDueInputs(nextInputTime);
     }
 
-    operationsRemaining = this.executeSegment(targetTimeUs, operationsRemaining, forceExecution);
+    advanceSegment(targetTimeUs);
     this.virtualTimeUs = targetTimeUs;
     this.applyDueInputs(targetTimeUs);
 
@@ -392,14 +453,17 @@ export class DeterministicSimulationRuntime {
     });
   }
 
-  private executeSegment(targetTimeUs: number, operationsRemaining: number, forceExecution: boolean): number {
+  private executeSegment(targetTimeUs: number, operationsRemaining: number, forceExecution: boolean, finishAtBoundary: boolean): number {
     const deltaUs = targetTimeUs - this.virtualTimeUs;
     const canExecute =
       deltaUs > 0 && operationsRemaining > 0 && (forceExecution || this.lifecycle === "running") && this.lifecycle !== "halted";
     if (!canExecute) return operationsRemaining;
 
     const previousStepIndex = this.rawSnapshot.stepIndex;
-    this.rawSnapshot = this.runtime.run(operationsRemaining, deltaUs / 1_000);
+    // Subtracting fractional milliseconds across segments can leave a rounding
+    // residue at the final microsecond. The last wait segment consumes it.
+    const elapsedMs = finishAtBoundary ? Math.max(deltaUs / 1_000, this.rawSnapshot.delayRemainingMs) : deltaUs / 1_000;
+    this.rawSnapshot = this.runtime.run(operationsRemaining, elapsedMs);
     const operationsUsed = Math.max(0, this.rawSnapshot.stepIndex - previousStepIndex);
     const serialAdded = this.captureSerial(this.rawSnapshot.serialLog, targetTimeUs);
     this.appendTraceAt(targetTimeUs, "runtime-advanced", {
@@ -421,9 +485,13 @@ export class DeterministicSimulationRuntime {
   }
 
   private applyDueInputs(limitUs: number): void {
-    while (this.scheduledInputs[0] && this.scheduledInputs[0].atUs <= limitUs) {
-      const input = this.scheduledInputs.shift();
+    while (this.scheduledChanges[0] && this.scheduledChanges[0].atUs <= limitUs) {
+      const input = this.scheduledChanges.shift();
       if (!input) break;
+      if ("adjustment" in input) {
+        this.applyDividerChange(input.adjustment);
+        continue;
+      }
       if (input.target.kind === "pin") {
         this.runtime.setInput(input.target.pin, input.value);
       } else {

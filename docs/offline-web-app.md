@@ -10,7 +10,7 @@ After Vite writes the production build, a deterministic build hook inventories e
 
 During service-worker installation, the app refetches the production HTML shell and every injected same-origin build file. It validates all required responses before opening the revision-specific cache, writes the complete set, and activates only after every write succeeds. A failed fetch, validation, or write deletes that revision's cache and leaves the previous worker active. After one successful online installation, the complete Build, Wire, Test, generated-code editor, compiled simulator, and starter-project workspace can open without visiting each area online first.
 
-Navigations are network-first and fall back to the cached root shell. A later online navigation does not overwrite that revision-bound fallback with HTML from another deployment. Emitted static files are cache-first from the complete install cache.
+The app entry serves the controlling worker's cached shell so its HTML and lazy assets come from the same release. Other navigations are network-first with the installed shell as the offline fallback. Emitted static files are cache-first from the complete install cache.
 
 The service-worker cache never replaces the hardware boundary. Board detection, first-time native compilation, USB upload, and serial monitoring still require the localhost agent and its installed Arduino toolchain.
 
@@ -28,7 +28,7 @@ The worker handles only same-origin HTTP(S) `GET` requests. Requests to `http://
 
 Worker-owned network requests reject redirects, so a same-origin asset URL cannot make the worker follow a redirect into the localhost agent or another origin. Responses are cached only when they are successful, unredirected, same-origin `basic` responses and are not marked `private`, `no-store`, or `Vary: *`. Navigation fallbacks and asset lookups use only the Arduino Blocks Lab cache instead of searching unrelated caches on the same origin. A successful navigation outside the root shell cannot replace the offline root document.
 
-Each production cache name contains the build hook's content-derived revision. Activation deletes older `abl-web-shell-*` revisions only after the new worker has installed successfully.
+Each production cache name contains the build hook's content-derived revision. A replacement worker waits until pages controlled by the active worker unload. Its activation then deletes older `abl-web-shell-*` revisions.
 
 ## Verification
 

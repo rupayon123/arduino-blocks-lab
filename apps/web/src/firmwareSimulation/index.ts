@@ -5,7 +5,9 @@ export {
   type FirmwareSimulationClientOptions
 } from "./client";
 export type {
+  FirmwareAdcCondition,
   FirmwareCircuitRuntimeSnapshot,
+  FirmwareEdgeCondition,
   FirmwareSimulationCapabilityReport,
   FirmwareSimulationIsolation,
   FirmwareSimulationPinTransition,

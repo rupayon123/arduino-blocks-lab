@@ -5,7 +5,19 @@ export type AgentCliStatus = {
   available: boolean;
   cli: string;
   error?: string;
+  unoUploader?: {
+    kind: "native-avrdude";
+    version: string;
+    integrity: "verified" | "invalid" | "unconfigured";
+    startup?: "ready" | "failed" | "not-checked";
+  };
 };
+
+export function nativeUnoUploadReady(status: AgentCliStatus | null) {
+  const uploader = status?.unoUploader;
+  return Boolean(status?.available && uploader?.kind === "native-avrdude" &&
+    uploader.integrity === "verified" && uploader.startup === "ready");
+}
 
 export type UploadChecklistState = "ready" | "warning" | "blocked" | "info";
 
@@ -36,6 +48,7 @@ export type UploadReadinessInput = {
   fqbn: string;
   core: string;
   coreReady: boolean;
+  unoCompiler?: { ready: boolean; detail: string };
   selectedPort: string;
   libraryReadiness: LibraryReadiness;
   wiringDiagnostics: WiringDiagnostic[];
@@ -155,6 +168,16 @@ export function collectUploadReadiness(input: UploadReadinessInput): UploadReadi
     }
   ];
 
+  const compilerReady = fqbn !== "arduino:avr:uno" || input.unoCompiler?.ready === true;
+  if (fqbn === "arduino:avr:uno") {
+    items.push({
+      id: "compiler",
+      label: "Uno compiler",
+      detail: input.unoCompiler?.detail ?? "Check the local Uno compiler before compiling.",
+      state: compilerReady ? "ready" : "blocked"
+    });
+  }
+
   if (wiringErrors.length > 0) {
     items.push({
       id: "wiring",
@@ -188,7 +211,7 @@ export function collectUploadReadiness(input: UploadReadinessInput): UploadReadi
   const blockedCount = items.filter((item) => item.state === "blocked").length;
   const warningCount = items.filter((item) => item.state === "warning").length;
   const packageIndexReady = !input.packageIndexNeeded || input.packageIndexReady;
-  const readyToCompile = input.agentOnline && Boolean(input.cliStatus?.available) && packageIndexReady && Boolean(fqbn) && Boolean(core) && !input.libraryReadiness.blocksCompile && wiringErrors.length === 0;
+  const readyToCompile = input.agentOnline && Boolean(input.cliStatus?.available) && compilerReady && packageIndexReady && Boolean(fqbn) && Boolean(core) && !input.libraryReadiness.blocksCompile && wiringErrors.length === 0;
   const readyToUpload = readyToCompile && Boolean(port);
 
   return {

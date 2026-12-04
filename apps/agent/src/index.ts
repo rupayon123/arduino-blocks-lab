@@ -14,6 +14,9 @@ import {
   expectedArduinoCliIdentityFromEnv
 } from "./cliIdentity";
 import { CompilerBridgeError, LocalCompilerBridge, type FirmwareCompileRequest } from "./compilerBridge";
+import { nativeUnoConfigFromEnv } from "./nativeUnoToolchain";
+import { NATIVE_UNO_UPLOADER_VERSION, probeNativeUnoUploader, resolveNativeUnoUploader } from "./nativeUnoUploader";
+import { CompilerRequestCoordinator } from "./compilerRequestCoordinator";
 import { isLocalConfirmationPost } from "./confirmationBoundary";
 import {
   FirmwareUploadError,
@@ -68,10 +71,18 @@ const requestLimiter = new FixedWindowRateLimiter(240, 60_000);
 const sessionLimiter = new FixedWindowRateLimiter(12, 60_000);
 const rpcLimiter = new FixedWindowRateLimiter(180, 60_000);
 const expensiveRpcLimiter = new FixedWindowRateLimiter(30, 60_000);
-const compilerBridge = new LocalCompilerBridge({ cliPath: CLI });
+const nativeUno = nativeUnoConfigFromEnv(process.env);
+const nativeUploaderRoot = process.env.ABL_NATIVE_UNO_AVRDUDE_ROOT;
+const resolveNativeUploader = nativeUploaderRoot === undefined
+  ? undefined
+  : () => resolveNativeUnoUploader(nativeUploaderRoot);
+const compilerBridge = new LocalCompilerBridge({ cliPath: CLI, nativeUno });
+const compilerRequests = new CompilerRequestCoordinator();
 const firmwareUploader = new LocalFirmwareUploader({
   cliPath: CLI,
-  describeCapabilities: (options) => compilerBridge.describeCapabilities(options)
+  resolveNativeUploader,
+  // Upload checks installed identity against the existing artifact. It needs no compiler run.
+  describeCapabilities: (options) => compilerBridge.describeCapabilities({ ...options, verifyExecutable: false })
 });
 
 type RpcResult = {
@@ -151,6 +162,29 @@ app.use((request, response, next) => {
   response.setHeader("Referrer-Policy", "no-referrer");
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("X-Frame-Options", "DENY");
+
+  if (request.path === "/confirm" || request.path.startsWith("/confirm/")) {
+    const isOriginlessPageLoad =
+      (request.method === "GET" || request.method === "HEAD") && request.headers.origin === undefined;
+    const isAgentOrigin = isLocalConfirmationPost(
+      {
+        origin: typeof request.headers.origin === "string" ? request.headers.origin : undefined,
+        host: typeof request.headers.host === "string" ? request.headers.host : undefined,
+        secFetchSite:
+          typeof request.headers["sec-fetch-site"] === "string"
+            ? request.headers["sec-fetch-site"]
+            : undefined
+      },
+      PORT
+    );
+    if (!isOriginlessPageLoad && !isAgentOrigin) {
+      response
+        .status(403)
+        .type("text")
+        .send("Upload decisions are accepted only from the confirmation page served by this local agent.");
+      return;
+    }
+  }
 
   if (!originPolicy.isAllowedOrigin(request.headers.origin, request.headers.host)) {
     response.status(403).json({ ok: false, code: "ORIGIN_DENIED", error: "Origin is not allowed to use the Arduino Blocks Lab agent." });
@@ -285,12 +319,20 @@ async function requireExpectedCliIdentity() {
   return identity;
 }
 
-async function cliStatus() {
+async function cliStatus(checkNativeStartup = false) {
   try {
     const version = EXPECTED_CLI_IDENTITY
       ? await requireExpectedCliIdentity()
       : await runCliJson(["version"]);
-    return { available: true, cli: CLI, version };
+    if (!nativeUno) return { available: true, cli: CLI, version };
+
+    const uploader = await resolveNativeUploader?.().catch(() => undefined);
+    const integrity = uploader ? "verified" : resolveNativeUploader ? "invalid" : "unconfigured";
+    const startup = uploader && checkNativeStartup ? await probeNativeUnoUploader(uploader) : "not-checked";
+    return {
+      available: true, cli: CLI, version,
+      unoUploader: { kind: "native-avrdude", version: NATIVE_UNO_UPLOADER_VERSION, integrity, startup }
+    };
   } catch (error) {
     return {
       available: false,
@@ -381,7 +423,7 @@ async function handleRpc(
     case "agent.health":
       return { ...currentAgentHealth(), cli: CLI, boards };
     case "agent.status":
-      return cliStatus();
+      return cliStatus(true);
     case "boards.list":
     case "boards.detect":
       return runCliJson(["board", "list"]);
@@ -405,8 +447,12 @@ async function handleRpc(
       return installPinnedLibraries(params.libraries as string[]);
     case "compiler.describe":
       return compilerBridge.describeCapabilities({ signal: options.signal });
-    case "compiler.compile":
-      return compilerBridge.compile(params as FirmwareCompileRequest, { signal: options.signal });
+    case "compiler.compile": {
+      const request = params as FirmwareCompileRequest;
+      return compilerRequests.execute(session.id, request, { signal: options.signal }, (signal) =>
+        compilerBridge.compile(request, { signal })
+      );
+    }
     case "firmware.upload": {
       const request = validateFirmwareUploadRequest(params as FirmwareUploadRequest);
       const manifestHash = firmwareManifestHash(request.artifact);

@@ -9,8 +9,10 @@ scanning before a release.
 | --- | --- | --- | --- | --- | --- |
 | `avr8js` | `0.21.0` | MIT | <https://github.com/wokwi/avr8js> | ATmega328P CPU, GPIO, and timer execution in `@abl/avr-simulator` | Preserve its copyright and MIT permission text in `THIRD_PARTY_NOTICES.md`; include that notice in distributed source/bundles. |
 | `@wokwi/elements` | `1.9.2` | MIT | <https://github.com/wokwi/wokwi-elements> | Locally bundled, presentation-only hardware web components in Circuit Lab | Preserve its copyright and MIT permission text in `THIRD_PARTY_NOTICES.md`; keep simulation, netlist, and product behavior project-owned. |
-| `electron` | `43.3.0` | MIT | <https://github.com/electron/electron> | Runtime shell for the downloadable desktop build | Keep Electron's `LICENSE` and generated `LICENSES.chromium.html` payload in every desktop distribution. Do not duplicate the multi-megabyte Chromium notice file into the project's concise notice file. |
-| `@electron-forge/cli`, `@electron-forge/maker-zip`, `@electron-forge/plugin-fuses` | `7.11.2` | MIT | <https://github.com/electron/forge> | Build-time packaging, ZIP creation, and Electron fuse configuration | Build tooling is not loaded from the packaged ASAR. Preserve its package metadata/license in source installs; the downloadable artifact carries the Electron runtime license payload and the project's explicit notices instead. |
+| `@blockly/keyboard-navigation` | `3.0.5` | Apache-2.0 | <https://github.com/RaspberryPiFoundation/blockly-keyboard-experimentation> | Keyboard traversal and manipulation inside the Blockly editor | Keep the package's complete `LICENSE` in the generated renderer license inventory, pin the reviewed plugin version, and retain the separate screen-reader limitation disclosure in `docs/accessibility.md`. |
+| `electron` | `43.4.1` | MIT | <https://github.com/electron/electron> | Runtime shell for the downloadable desktop build | Keep Electron's `LICENSE` and generated `LICENSES.chromium.html` payload in every desktop distribution. Do not duplicate the multi-megabyte Chromium notice file into the project's concise notice file. |
+| `@electron-forge/cli`, `@electron-forge/maker-zip`, `@electron-forge/plugin-fuses` | `8.0.0-alpha.10` | MIT | <https://github.com/electron/forge> | Build-time packaging, ZIP creation, and Electron fuse configuration | Build tooling is not loaded from the packaged ASAR. Preserve its package metadata/license in source installs; the downloadable artifact carries the Electron runtime license payload and the project's explicit notices instead. This prerelease is pinned until Forge publishes a stable line using Electron Packager 20 and Electron Rebuild 4. |
+| `@electron/fuses` | `2.1.3` | MIT | <https://github.com/electron/fuses> | Applies the reviewed Electron runtime fuse policy during packaging | Keep it development-only and pinned to the peer-compatible version required by the Forge fuse plugin. |
 | Arduino CLI (macOS ARM64) | `1.5.1`, commit `01f3d4f2b` | GPL-3.0 | <https://github.com/arduino/arduino-cli/releases/tag/v1.5.1> | Native CLI used by the packaged desktop helper | Bundle only the official ARM64 release archive verified as SHA-256 `cb952e8c1621c95ef5f1d17831c945e3d0ec5973f89c557a7ec8feb9c4f7d4c9`. Include the exact GPL text and upstream tag snapshot SHA-256 `262fbe874f62677d01eb15593144ca82bd6e7c2d0c00f82aa93949ab12924de6` under `Contents/Resources/arduino-toolchain/`; preserve the provenance disclaimer and v2 manifest. Public redistribution remains unreviewed because the Go dependency source closure is not bundled. |
 | Local agent runtime (`express`, `cors`, `ws`, `zod`, and installed transitive dependencies) | Exact lockfile resolution at build time | MIT/ISC as declared per package | npm package metadata recorded in generated inventory | Loopback-only compiler/upload helper bundled into the desktop app | `build-agent-runtime.mjs` fails if an included third-party package has no top-level license/notice file, writes every included notice to `THIRD_PARTY_LICENSES.agent.txt`, and binds a dependency list plus agent SHA-256 into `runtime-manifest.json`. The packaged smoke gate verifies both resources. |
 | Web renderer runtime (React, React DOM, Blockly, Monaco, Monaco React, Lucide, Wokwi Elements, AVR8js, JSZip, and emitted transitive packages) | Exact installed versions captured at build time | MIT, ISC, BSD-3-Clause, Apache-2.0, or package-declared terms | npm metadata and emitted Vite/Rollup graph | Packaged desktop renderer and simulation workers | `build-renderer.mjs` inventories actual emitted package modules plus declared web runtime packages, preserves complete top-level license/notice text, and writes a path-free SHA-256 manifest under `Contents/Resources/renderer-licenses/`. |
@@ -25,13 +27,21 @@ scanning before a release.
 - `@wokwi/elements@1.9.2` is pinned exactly and is used without an iframe, CDN,
   hosted Wokwi API, account, or simulator dependency. Its elements are visuals;
   they do not provide circuit simulation.
-- `electron@43.3.0` is pinned exactly for the desktop shell. Electron's framework
+- `@blockly/keyboard-navigation@3.0.5` is pinned exactly, declares Apache-2.0,
+  and ships a complete top-level `LICENSE`. It is included both as a declared
+  web runtime dependency and an emitted renderer module, so the generated
+  renderer notice and manifest preserve its exact license automatically.
+- `electron@43.4.1` is pinned exactly for the desktop shell. Electron's framework
   output already includes `LICENSE` and `LICENSES.chromium.html` next to the
   macOS app. Desktop packaging also copies both into `Contents/Resources`, and
   the package smoke gate verifies that those copies remain in the ZIP payload.
-- Electron Forge `7.11.2` and `@electron/fuses@1.8.0` are development-only build
-  tools. Their modules are excluded from the app ASAR, while the configured fuse
-  values are applied to the Electron executable during packaging.
+- Electron Forge `8.0.0-alpha.10` and `@electron/fuses@2.1.3` are
+  development-only build tools. Forge 8 alpha.10 is the first maintained
+  upstream Forge release that uses Electron Packager 20's promise-based hook
+  API and Electron Rebuild 4; forcing those patched majors beneath stable Forge
+  7 would be API-incompatible. Their modules are excluded from the app ASAR,
+  while the configured fuse values are applied to the Electron executable
+  during packaging.
 - Desktop packaging also copies the project's MIT `LICENSE` and
   `THIRD_PARTY_NOTICES.md` into the app's `Contents/Resources` directory. The
   project license is named `ARDUINO_BLOCKS_LAB_LICENSE`; Electron's existing

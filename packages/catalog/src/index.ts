@@ -214,7 +214,7 @@ export const components: ComponentDefinition[] = [
     name: "Buzzer",
     category: "output",
     description: "Piezo buzzer tone output.",
-    defaultPins: { signal: 8 },
+    defaultPins: { signal: 8, ground: "GND" },
     pinLabels: { signal: "Digital pin", ground: "GND" },
     boardPinDirections: { signal: "output", ground: "ground" },
     wiring: [
@@ -288,7 +288,7 @@ export const components: ComponentDefinition[] = [
     category: "sensor",
     description: "Basic temperature and humidity sensor.",
     defaultPins: { signal: 4, type: "DHT11" },
-    pinLabels: { signal: "Digital pin", power: "5V", ground: "GND" },
+    pinLabels: { signal: "Data", power: "5V", ground: "GND" },
     boardPinDirections: { signal: "bidirectional", type: "configuration", power: "power", ground: "ground" },
     wiring: [
       { label: "Signal", from: "DATA", to: "D{{pins.signal}}" },
@@ -314,7 +314,7 @@ export const components: ComponentDefinition[] = [
     category: "sensor",
     description: "More accurate temperature and humidity sensor.",
     defaultPins: { signal: 4, type: "DHT22" },
-    pinLabels: { signal: "Digital pin", power: "5V", ground: "GND" },
+    pinLabels: { signal: "Data", power: "5V", ground: "GND" },
     boardPinDirections: { signal: "bidirectional", type: "configuration", power: "power", ground: "ground" },
     wiring: [
       { label: "Signal", from: "DATA", to: "D{{pins.signal}}" },
@@ -386,7 +386,7 @@ export const components: ComponentDefinition[] = [
     category: "display",
     description: "Two-line character display over I2C.",
     defaultPins: { address: "0x27", columns: 16, rows: 2 },
-    pinLabels: { address: "I2C address", sda: "SDA", scl: "SCL" },
+    pinLabels: { address: "I2C address", sda: "SDA", scl: "SCL", power: "5V", ground: "GND" },
     boardPinDirections: {
       address: "configuration",
       columns: "configuration",
@@ -448,7 +448,7 @@ export const components: ComponentDefinition[] = [
     category: "output",
     description: "WS2812/NeoPixel LEDs.",
     defaultPins: { signal: 5, count: 8 },
-    pinLabels: { signal: "Digital pin", count: "LED count", power: "5V", ground: "GND" },
+    pinLabels: { signal: "DIN", count: "LED count", power: "5V", ground: "GND" },
     boardPinDirections: { signal: "output", count: "configuration", power: "power", ground: "ground" },
     wiring: [
       { label: "Data", from: "DIN", to: "D{{pins.signal}}" },
@@ -583,6 +583,10 @@ const buttonLed = instance("led", "Button LED", { signal: 8, ground: "GND" });
 const buttonLedResistor = instance("resistor", "Button LED Resistor", { a: 8, b: "NC", resistance: 220 });
 const externalLed = instance("led", "External LED", { signal: 8, ground: "GND" });
 const externalLedResistor = instance("resistor", "LED Resistor", { a: 8, b: "NC", resistance: 220 });
+
+const dividerUpper = instance("resistor", "Upper resistor", { a: "5V", b: "A0", resistance: 10_000 });
+const dividerLower = instance("resistor", "Lower resistor", { a: "A0", b: "GND", resistance: 10_000 });
+const toneBuzzer = instance("buzzer", "Piezo buzzer", { signal: 8, ground: "GND" });
 
 function project(base: Omit<ProjectDocument, "schemaVersion" | "boardId"> & Partial<Pick<ProjectDocument, "boardId">>): ProjectDocument {
   return {
@@ -1000,6 +1004,92 @@ export const starterProjects = {
         wires: [{ id: "neopixel-ground-wire", fromEndpointId: "neopixel-gnd", toEndpointId: "neopixel-vss", color: "#111827", controlPoints: [] }]
       }
     ]
+  }),
+  serialEcho: project({
+    name: "Serial Echo",
+    lessonId: "lesson-serial-echo",
+    components: [],
+    program: [{ kind: "serial-echo" }],
+    nets: []
+  }),
+  voltageDivider: project({
+    name: "Voltage Divider",
+    lessonId: "lesson-voltage-divider",
+    components: [dividerUpper, dividerLower],
+    program: [{ kind: "read-analog-serial", pin: "A0", label: "Divider" }, { kind: "delay", ms: 100 }],
+    nets: [
+      {
+        id: "divider-supply",
+        label: "5 V supply",
+        endpoints: [
+          { id: "divider-5v", kind: "board-pin", boardId: "arduino-uno", pin: "5V" },
+          { id: "divider-upper-in", kind: "component-pin", componentId: dividerUpper.id, pin: "a" }
+        ],
+        wires: [{ id: "divider-supply-wire", fromEndpointId: "divider-5v", toEndpointId: "divider-upper-in", color: "#dc2626", controlPoints: [] }]
+      },
+      {
+        id: "divider-junction",
+        label: "Divider junction at A0",
+        endpoints: [
+          { id: "divider-a0", kind: "board-pin", boardId: "arduino-uno", pin: "A0" },
+          { id: "divider-upper-out", kind: "component-pin", componentId: dividerUpper.id, pin: "b" },
+          { id: "divider-lower-in", kind: "component-pin", componentId: dividerLower.id, pin: "a" }
+        ],
+        wires: [
+          { id: "divider-analog-wire", fromEndpointId: "divider-a0", toEndpointId: "divider-upper-out", color: "#16a34a", controlPoints: [] },
+          { id: "divider-link-wire", fromEndpointId: "divider-upper-out", toEndpointId: "divider-lower-in", color: "#16a34a", controlPoints: [] }
+        ]
+      },
+      {
+        id: "divider-return",
+        label: "Ground",
+        endpoints: [
+          { id: "divider-gnd", kind: "board-pin", boardId: "arduino-uno", pin: "GND" },
+          { id: "divider-lower-out", kind: "component-pin", componentId: dividerLower.id, pin: "b" }
+        ],
+        wires: [{ id: "divider-return-wire", fromEndpointId: "divider-lower-out", toEndpointId: "divider-gnd", color: "#111827", controlPoints: [] }]
+      }
+    ]
+  }),
+  toneTiming: project({
+    name: "Tone Timing",
+    lessonId: "lesson-tone-timing",
+    components: [toneBuzzer],
+    program: [
+      { kind: "tone", componentId: toneBuzzer.id, frequency: 440, duration: 500 },
+      { kind: "delay", ms: 750 },
+      { kind: "tone", componentId: toneBuzzer.id, frequency: 880, duration: 500 },
+      { kind: "delay", ms: 750 }
+    ],
+    nets: [
+      {
+        id: "tone-signal",
+        label: "Buzzer signal on D8",
+        endpoints: [
+          { id: "tone-d8", kind: "board-pin", boardId: "arduino-uno", pin: "8" },
+          { id: "tone-buzzer-signal", kind: "component-pin", componentId: toneBuzzer.id, pin: "signal" }
+        ],
+        wires: [{ id: "tone-signal-wire", fromEndpointId: "tone-d8", toEndpointId: "tone-buzzer-signal", color: "#16a34a", controlPoints: [] }]
+      },
+      {
+        id: "tone-ground",
+        label: "Buzzer ground",
+        endpoints: [
+          { id: "tone-gnd", kind: "board-pin", boardId: "arduino-uno", pin: "GND" },
+          { id: "tone-buzzer-ground", kind: "component-pin", componentId: toneBuzzer.id, pin: "ground" }
+        ],
+        wires: [{ id: "tone-ground-wire", fromEndpointId: "tone-gnd", toEndpointId: "tone-buzzer-ground", color: "#111827", controlPoints: [] }]
+      }
+    ]
+  }),
+  pwmDuty: project({
+    name: "PWM Duty Cycle",
+    components: [],
+    program: [
+      { kind: "analog-write", pin: 9, value: 128 },
+      { kind: "analog-write", pin: 10, value: 64 }
+    ],
+    nets: []
   })
 } satisfies Record<string, ProjectDocument>;
 
@@ -1018,32 +1108,59 @@ export const lessons: LessonDefinition[] = [
     id: "lesson-blink",
     title: "First Blink",
     level: "icon",
-    goal: "Make the built-in LED blink once per second.",
+    goal: "Make the virtual built-in LED turn on and off with timed waits.",
     minutes: 15,
-    concepts: ["digital output", "loop timing", "upload"],
-    materials: ["Arduino Uno, Nano, or Mega", "USB cable"],
+    concepts: ["digital output", "loop timing", "simulated time"],
+    materials: ["Arduino Blocks Lab", "Optional hardware: Arduino Uno and USB cable"],
     steps: [
       {
         title: "Pick the board",
-        detail: "Use the built-in LED project so no breadboard wiring is needed yet.",
+        detail: "Open the Blink starter in Build. It uses the Uno's built-in LED on D13. To edit a Wait with the keyboard, use Skip to block editor, press Down to reach the Wait, then Right and Enter to open its number.",
         action: "build",
-        checklist: ["The project board is selected", "Built-in LED block is visible"]
+        checklist: ["Find the LED on and off blocks.", "Find the two 1000 ms Wait blocks."]
       },
       {
-        title: "Read the blocks",
-        detail: "The program turns the LED on, waits, turns it off, then waits again.",
-        action: "code",
-        checklist: ["The wait blocks use 1000 ms", "The Arduino C++ preview changes with the blocks"]
+        title: "Watch Blink in Quick Preview",
+        detail: "In Test, use Quick Preview to watch the virtual LED. This activity needs only the app.",
+        action: "quick-preview",
+        checklist: [
+          "Select Run and watch the built-in LED on the virtual board.",
+          "Check that it turns on, then off, then on again.",
+          "Pause, return to Build, and change the waits to 500 ms. Run again and compare the pace."
+        ]
       },
       {
-        title: "Upload and observe",
-        detail: "Run the local agent, connect USB, compile, upload, and watch the board LED blink.",
-        action: "upload",
-        checklist: ["Agent and CLI are ready", "Upload finishes", "The LED blinks once per second"]
+        title: "Read the generated C++",
+        detail: "Open Arduino C++ in Build or use More → Generated code. Find the two digitalWrite calls and check that both delay calls now use 500 milliseconds.",
+        action: "code"
+      },
+      {
+        title: "Save and reopen your work",
+        detail: "Use Project tools to save and reopen the edited project. Use More → Download sketch to save a copy of the generated .ino.",
+        action: "reflect",
+        checklist: ["The reopened project shows your edited Wait blocks.", "The .ino contains the same delay values."]
+      },
+      {
+        title: "Measure D13 with compiled firmware",
+        detail: "For an optional timing experiment, switch Test to Compiled firmware and prepare the current sketch with the local Uno compiler or its cached firmware. Select D13 in Pin timing.",
+        action: "pin-timing",
+        checklist: [
+          "Select Rising edge and use Run to edge twice to capture two rising edges and the LOW transition between them.",
+          "Measure a full cycle from one rising edge to the next. With two 500 ms waits, expect about 500 ms per level and a 1 Hz cycle."
+        ]
+      },
+      {
+        title: "Try a physical Uno if available",
+        detail: "Use Upload to check the board and USB port before transferring the sketch. Observe the built-in LED on the Uno.",
+        action: "upload"
       }
     ],
-    success: ["The built-in LED turns on and off repeatedly.", "A student can point to the matching Arduino C++ lines."],
-    teacherNotes: ["This is the safest first upload because it needs no external wiring."],
+    success: ["The virtual built-in LED turns on and off repeatedly.", "The student can edit the timing, reopen their project, and find the same values in the exported sketch."],
+    teacherNotes: [
+      "Quick Preview is available without a board or a compiler. Students can complete First Blink after they explain the two waits and reopen the saved project.",
+      "The 1000 ms waits in the starter make a full ON–OFF cycle of about two seconds. The 500 ms edit makes a full cycle of about one second.",
+      "For the optional compiled experiment on Macs without access to the local helper, prepare the exact version of the sketch ahead of time so its cached firmware can be restored."
+    ],
     starterProject: starterProjects.blink
   },
   {
@@ -1068,175 +1185,405 @@ export const lessons: LessonDefinition[] = [
         checklist: ["LED direction matches the guide", "Resistance is between 220 and 1000 ohms", "No direct 5V-to-GND wire exists"]
       },
       {
-        title: "Run Blink",
-        detail: "Start the simulator and confirm the external LED turns on and off once per second.",
-        action: "test",
-        checklist: ["Safety checks are clear", "The LED blinks", "Reset returns the LED to its starting state"]
+        title: "Compare D8 and the external LED",
+        detail: "Run Quick Preview and watch the D8 signal and External LEDs readout in Test.",
+        action: "quick-preview",
+        checklist: [
+          "Compare the D8 signal with the LED state. A complete circuit should turn on when D8 is HIGH.",
+          "Compare the estimated current with 220 Ω and 1000 Ω in series. Pause while the LED is on to read each estimate.",
+          "In the circuit diagram, remove the wire from the LED cathode to GND and select Run again. D8 still changes, but the LED stays off.",
+          "Reconnect the cathode to GND, select Run, and verify that the LED blinks again."
+        ]
       }
     ],
     success: ["The LED blinks through a series resistor.", "The student can identify the anode, cathode, and current-limiting resistor."],
-    teacherNotes: ["This model teaches topology and safe ranges; it does not claim SPICE-grade current calculation."],
+    teacherNotes: ["The estimate uses Ohm’s law for a single series loop. It assumes an ideal Uno output and a fixed 2 V LED drop."],
     starterProject: starterProjects.externalLed
   },
   {
     id: "lesson-button-led",
     title: "Button Switch",
     level: "word",
-    goal: "Use a button input to control an LED output.",
+    goal: "Trace how a button input changes an LED output.",
     minutes: 25,
-    concepts: ["digital input", "internal pull-up", "active-low button", "conditional behavior"],
-    materials: ["Arduino board", "LED", "pushbutton", "resistor", "breadboard", "jumper wires"],
+    concepts: ["digital input", "internal pull-up", "active-low button", "conditional behavior", "signal timing"],
+    materials: ["Arduino Blocks Lab with a local Uno compiler or cached firmware", "Optional hardware: Arduino Uno, LED, pushbutton, resistor, breadboard, and jumper wires"],
     steps: [
       {
-        title: "Build the circuit",
-        detail: "Wire the button between its input pin and ground. Wire the LED from its output pin through the resistor to ground.",
+        title: "Inspect the wiring",
+        detail: "Follow the starter diagram from the button on D2 to ground and from D8 through the resistor and LED to ground.",
         action: "wire",
-        checklist: ["Button signal pin matches the project", "LED signal pin matches the project", "Ground rail is connected"]
+        checklist: ["Point to the input on D2 and the output on D8.", "Find the LED's current-limiting resistor."]
       },
       {
-        title: "Check the decision",
-        detail: "The generated program reads the button and writes the LED state.",
+        title: "Predict the LED state",
+        detail: "Read the generated C++. The internal pull-up makes a released button read HIGH. Pressing the button connects D2 to ground, so it reads LOW.",
         action: "code",
-        checklist: ["The button controls LED block is present", "Wiring checks are clear"]
+        checklist: ["Predict whether D8 will be HIGH or LOW when D2 reads LOW."]
       },
       {
-        title: "Test the switch",
-        detail: "Upload, press the button, and confirm the LED only lights when the input is active.",
-        action: "test",
-        checklist: ["Upload finishes", "Pressing the button changes the LED", "Releasing the button turns it back off"]
+        title: "Compare the button and LED",
+        detail: "In Test, select Compiled firmware. Compile the sketch if the app has no cached firmware. In Pin timing, select D2 and compare with D8.",
+        action: "pin-timing",
+        checklist: [
+          "Choose a 250 ms Press duration for Start Button and select Queue press. Run until the LED turns on and off, then pause.",
+          "Place Marker A on a D2 transition and Marker B on the following D8 transition.",
+          "Record the delay in simulated microseconds or CPU cycles. Zoom to markers to see the two edges.",
+          "Open Response delay and choose D2 falling and D8 rising. Queue more presses to compare the shortest and longest delays, then export the matched pairs as a CSV.",
+          "Set Trigger pin to D8 and Stop on to Rising edge. Queue a press and select Run to edge. The run pauses on D8 while both signals stay in view.",
+          "Explain why D2 goes LOW when pressed and why D8 goes HIGH in response.",
+          "Disconnect only Start Button’s GND wire in the virtual circuit and run again. Check that D2 stays HIGH and the LED stays off. Reconnect GND to restore the button.",
+          "Repeat with Start Button’s D2 signal wire. Check that the same sketch still reads D2. Reconnect the signal wire and queue another press."
+        ]
+      },
+      {
+        title: "Try a physical Uno if available",
+        detail: "Use Upload to check the board, USB port, and wiring before transferring the sketch. Press and release the physical button and compare the LED behavior with the simulation.",
+        action: "upload"
       }
     ],
-    success: ["The LED responds to the physical button.", "Students can explain input versus output."],
-    teacherNotes: ["INPUT_PULLUP makes a released button read HIGH and a pressed button read LOW. If the LED is always on, check button orientation and ground wiring first."],
+    success: ["The simulated LED lights while the button is pressed.", "Students can identify the input and output transitions and measure the time between them."],
+    teacherNotes: [
+      "For a class without boards, stop after the timing exercise. You can mark the lesson complete from the simulator observations.",
+      "If the local helper will be unavailable during class, compile the unchanged starter on each Mac ahead of time so the app can restore its cached firmware.",
+      "Timing measurements use the simulated AVR clock. Keyboard and mouse timing will change when an input arrives in the run."
+    ],
     starterProject: starterProjects.buttonLed
   },
   {
     id: "lesson-servo-knob",
     title: "Servo Knob",
     level: "word",
-    goal: "Turn a knob and move a servo through the matching angle.",
-    minutes: 30,
-    concepts: ["analog input", "mapping values", "servo control"],
-    materials: ["Arduino board", "potentiometer", "servo motor", "breadboard", "jumper wires"],
+    goal: "Compare a knob's analog input with the command the sketch sends to a servo.",
+    minutes: 25,
+    concepts: ["analog input", "mapping values", "servo control", "simulated time"],
+    materials: ["Arduino Blocks Lab with the pinned Servo library or cached firmware", "Optional hardware: Arduino Uno, potentiometer, small servo, breadboard, and jumper wires"],
     steps: [
       {
-        title: "Wire the knob and servo",
-        detail: "Connect the potentiometer signal to an analog pin and the servo signal to a PWM-capable pin.",
-        action: "wire",
-        checklist: ["Potentiometer uses an analog pin", "Servo signal uses the selected pin", "Power and ground are shared"]
+        title: "Trace the knob and servo wires",
+        detail: "In Circuit, find the knob signal on A0 and the servo signal on D9. Both parts share ground with the Uno.",
+        action: "wire"
       },
       {
-        title: "Follow the mapping",
-        detail: "The block maps the knob reading into a servo angle so motion follows the input.",
-        action: "code",
-        checklist: ["Potentiometer controls servo block is present", "Arduino C++ includes Servo.h"]
+        title: "Compare ADC, angle, and pulse width",
+        detail: "In Test, prepare Compiled firmware and select Run. Use the Control Knob slider and the Servo commands readout.",
+        action: "compiled-preview",
+        checklist: [
+          "Compare the approximate command angles at ADC settings 0, 512, and 1023. Expect about 0°, 90°, and 180°.",
+          "In ADC readings, compare the value the sketch sampled on A0 with the modeled input voltage and the 5 V reference.",
+          "Open the ADC change log after moving the knob. Export the CSV to compare the times and values of the changes.",
+          "Compare the pulse widths. The larger command angles should have longer HIGH pulses.",
+          "Reset and check that the readout waits for a new pulse.",
+          "Disconnect only the knob’s virtual GND wire and run again. Compare the fixed ADC reading with the servo command. Reconnect the wire and turn the knob again.",
+          "Disconnect the knob’s A0 signal wire. The sketch still reads A0, but the knob no longer drives it. The simulator uses zero for this undriven input. A real floating input can vary. Reconnect A0 to restore the slider.",
+          "Disconnect only the servo’s signal wire. In Pin Timing, use Run to edge on D9. The Uno sends a pulse while the servo shows Signal disconnected. Reconnect the wire and check the servo command again."
+        ]
       },
       {
-        title: "Move it slowly",
-        detail: "Upload and turn the knob from one end to the other while watching the servo sweep.",
-        action: "test",
-        checklist: ["Servo moves without buzzing hard", "Knob direction changes the angle", "USB stays connected"]
+        title: "Measure when the sketch reads the knob",
+        detail: "With the starter wiring connected, use Compiled firmware to change A0 at a known time. Compare the input change, the ADC conversion, and the servo command.",
+        action: "compiled-preview",
+        checklist: [
+          "Select Reset and move the Control Knob slider to 0 while the simulator is paused.",
+          "Open Schedule A0 change. Set Target to 1023 and Delay to 250 ms, then select Queue change. Confirm the queued time is 250 ms.",
+          "Set Step interval to 100 ms. Select Step twice. At 200 ms, check that the ADC reads 0 and the servo command is about 0°.",
+          "Select Step once more. At 300 ms, check that the ADC reads 1023 and the servo command is about 180° with a pulse near 2,400 µs.",
+          "In ADC readings, open the change log and export the CSV. Find the first A0 row with adc_value 1023 and subtract 250,000 from its time_us to find the wait in microseconds.",
+          "In Servo commands, record Angle changed at or export the servo command log to get time_us directly. Subtract the ADC conversion time to find the wait until the end of the first pulse with the new angle. Use the same units for both times."
+        ]
+      },
+      {
+        title: "Read the mapping",
+        detail: "In Arduino C++, find analogRead, map, and the Servo write call. Explain how a reading from 0 to 1023 becomes an angle from 0 to 180.",
+        action: "code"
+      },
+      {
+        title: "Try a physical Uno if available",
+        detail: "Check the wiring and power needs of the servo before uploading. Turn the knob slowly and compare the movement with the simulated command.",
+        action: "upload"
       }
     ],
-    success: ["The servo follows the potentiometer.", "Students can describe how analog readings become motion."],
-    teacherNotes: ["Small USB ports can struggle with larger servos; use a small hobby servo for first tests."],
+    success: [
+      "The simulated command angle rises as the knob value increases.",
+      "Students can relate a longer pulse to a larger servo command.",
+      "Students can use the ADC change log CSV to measure the time from the scheduled knob change to the first completed conversion of the new value."
+    ],
+    teacherNotes: [
+      "For a class without boards, collect the ADC CSV and the servo readings at 200 ms and 300 ms. With the unchanged starter, expect the first ADC reading of 1023 about 215 µs after the scheduled change.",
+      "To pause at the conversion, repeat the setup from Reset. After queuing the change, open ADC breakpoint, select A0 and enter 1023, and select Run to ADC value. Then step forward to see the new servo command.",
+      "The simulator decodes the servo command. Physical position and load require a servo. Compile the starter ahead of time to make the cached activity available without the local compiler."
+    ],
     starterProject: starterProjects.servoKnob
   },
   {
     id: "lesson-distance",
     title: "Distance Meter",
     level: "word",
-    goal: "Print ultrasonic distance readings to the serial monitor.",
-    minutes: 30,
-    concepts: ["sensor timing", "serial monitor", "measurement"],
-    materials: ["Arduino board", "HC-SR04 ultrasonic sensor", "breadboard", "jumper wires"],
+    goal: "Compare ultrasonic distance readings and see what the sketch reports when there is no echo.",
+    minutes: 25,
+    concepts: ["sensor timing", "serial output", "measurement timeouts"],
+    materials: ["Arduino Blocks Lab with a local Uno compiler or cached starter firmware", "Optional hardware: Arduino Uno, HC-SR04, breadboard, and jumper wires"],
     steps: [
       {
-        title: "Aim the sensor",
-        detail: "Wire trigger, echo, power, and ground, then face the sensor toward an open space.",
-        action: "wire",
-        checklist: ["Trig pin matches the project", "Echo pin matches the project", "VCC and GND are connected"]
+        title: "Trace the sensor wires",
+        detail: "Find the trigger on D6 and the echo on D7. Check the 5V and ground connections.",
+        action: "wire"
       },
       {
-        title: "Read the measurement",
-        detail: "The program sends a short pulse, times the echo, and prints centimeters over serial.",
-        action: "code",
-        checklist: ["Distance serial block is present", "Serial.begin appears in Arduino C++"]
+        title: "Measure a target and try no echo",
+        detail: "In Test, prepare the starter in Compiled firmware, then select Run. Find Sketch Serial and the Distance Sensor controls.",
+        action: "compiled-preview",
+        checklist: [
+          "Set Target distance to 20 cm, then 200 cm. Compare the two reported distances.",
+          "In Ultrasonic timing, compare the modeled Echo width at the two targets. A farther target produces a longer pulse. Compare the model with the sketch’s serial reading.",
+          "Turn on Simulate no echo. Look for distance_cm: no echo in Sketch Serial.",
+          "Turn off Simulate no echo. Verify that distance readings return at your last target setting.",
+          "Pause, select Skip next echo, and run again. In Sketch Serial, find a single no echo line followed by a distance reading at the same target.",
+          "Repeat the skip using Serial breakpoint in Sketch Serial. Enter no echo in Line contains and select Run to serial text. Inspect the sensor at the stop, then resume to see recovery.",
+          "Disconnect only the virtual Distance Sensor GND wire and run again. Compare the timeout with Simulate no echo. Reconnect GND to restore the target control and readings.",
+          "Disconnect Trigger or Echo and use Pin timing to look for the D6 pulse. The sketch still sends it and reports no echo until the signal wire is reconnected."
+        ]
       },
       {
-        title: "Use the serial monitor",
-        detail: "Upload, open Monitor, and move your hand closer and farther from the sensor.",
-        action: "test",
-        checklist: ["Serial monitor opens at 9600 baud", "Numbers change as distance changes", "Readings are stable enough to compare"]
+        title: "Read the measurement code",
+        detail: "Find pulseIn in the generated Arduino C++. Explain why the sketch waits for a limited time and reports no echo when the call returns zero.",
+        action: "code"
+      },
+      {
+        title: "Try a physical Uno if available",
+        detail: "Confirm the wiring before uploading. Use the 9600 baud monitor to compare a flat target at two distances.",
+        action: "upload"
       }
     ],
-    success: ["The serial console streams changing distance values.", "Students can connect the wiring pins to the printed reading."],
-    teacherNotes: ["Soft fabric and angled objects can give noisy ultrasonic readings; use a notebook or box for first tests."],
+    success: ["Changing the virtual target changes the serial reading.", "Students can distinguish an echo timeout from a measured distance."],
+    teacherNotes: ["No board is needed for the simulator exercise. Compile the unchanged starter ahead of time if students will use cached firmware."],
     starterProject: starterProjects.ultrasonicDistance
   },
   {
     id: "lesson-weather",
     title: "Weather Readout",
     level: "text",
-    goal: "Read a DHT sensor and show status text on an LCD.",
-    minutes: 40,
-    concepts: ["libraries", "I2C display", "sensor readout", "generated C++"],
-    materials: ["Arduino board", "DHT11 or DHT22 sensor", "LCD 1602 I2C display", "breadboard", "jumper wires"],
+    goal: "Change a virtual DHT22 reading and compare the sketch's serial output with its LCD message.",
+    minutes: 25,
+    concepts: ["DHT22", "I2C display", "serial output", "Arduino libraries"],
+    materials: ["Arduino Blocks Lab with the prepared Uno libraries or cached starter firmware", "Optional hardware: Arduino Uno, DHT22, I2C LCD, breadboard, and jumper wires"],
     steps: [
       {
-        title: "Wire sensor and display",
-        detail: "Connect the DHT signal pin and the LCD I2C SDA/SCL pins for the selected board.",
-        action: "wire",
-        checklist: ["DHT signal pin matches the project", "LCD SDA and SCL match the board", "Power and ground are shared"]
+        title: "Trace the signals",
+        detail: "In Circuit, find the DHT22 data line on D4 and the LCD's I2C lines on A4 and A5. Both parts use the Uno's 5V and ground.",
+        action: "wire"
       },
       {
-        title: "Install libraries",
-        detail: "Use the Board panel Libraries button before compiling so DHT and LCD code can build.",
-        action: "upload",
-        checklist: ["DHT sensor library is installed", "LiquidCrystal I2C library is installed", "Compile finishes"]
+        title: "Compare the sensor and display",
+        detail: "In Test, use Compiled firmware. The local Mac classroom kit includes the required libraries. Compile the starter if there is no cached firmware, then select Run.",
+        action: "compiled-preview",
+        checklist: [
+          "In Sketch Serial, find 22 °C and 45% humidity. In LCD output, check that Status LCD shows Temp + humidity.",
+          "Raise Temperature and Humidity by one step each. Wait for the next serial reading to show 23 °C and 46% humidity.",
+          "In DHT response, compare the five frame bytes before and after changing the controls. Add the first four bytes and keep the lowest eight bits to check the final byte.",
+          "Pause and select Corrupt next checksum. Use Serial breakpoint to stop on nan. Compare the checksum mismatch with the sketch output, then resume and wait for a valid reading.",
+          "Explain why the numbers change in Sketch Serial while the LCD keeps its message. Use Download serial log to keep your readings.",
+          "Disconnect only the virtual Weather Sensor GND wire and run again. The sketch prints nan for the missing readings. Reconnect GND and check that numeric readings return.",
+          "Disconnect only the Status LCD’s virtual 5V wire and run again. Compare the blank display with the continuing sensor readings. Reconnect the wire and check that the display comes back.",
+          "In I²C bus, compare the reply at address 0x27 with the LCD connected and disconnected. An ACK means a device answered. Export the capture to compare the address attempts.",
+          "With the wiring connected, pause and set Virtual LCD address to 0x3F. Run again and look for a NACK at 0x27. Reset to restore the project address, then run to see the display return.",
+          "Disconnect only the Weather Sensor’s data wire. The readings become nan while the LCD keeps its message. Reconnect Data to D4 to restore the readings."
+        ]
       },
       {
-        title: "Compare outputs",
-        detail: "Open the serial monitor and look at the LCD to compare text output in two places.",
-        action: "test",
-        checklist: ["Serial prints humidity and temperature", "LCD shows the project message", "Generated sketch includes the libraries"]
+        title: "Read the generated C++",
+        detail: "Find the DHT reading, the Serial.print calls, and the text passed to lcd.print. Identify which output receives the measurements.",
+        action: "code"
+      },
+      {
+        title: "Try a physical Uno if available",
+        detail: "Check the DHT and LCD wiring before uploading. Confirm that the display address matches the project and compare the board's readings with the simulated output.",
+        action: "upload"
       }
     ],
-    success: ["The sketch compiles with required libraries.", "The LCD and serial monitor both show useful output."],
-    teacherNotes: ["I2C LCD backpacks may use a different address; if the screen is blank, scan or adjust the address later."],
+    success: ["The virtual DHT22 controls change the sketch's temperature and humidity output.", "Students can explain the difference between the serial readings and the LCD message."],
+    teacherNotes: [
+      "The simulator activity needs no board. If the local compiler will be unavailable, compile the unchanged starter once on each Mac before class to cache its firmware.",
+      "The DHT sketch updates periodically. Allow the simulation to run after changing a control."
+    ],
     starterProject: starterProjects.dhtDisplay
   },
   {
     id: "lesson-neopixel",
     title: "NeoPixel Colors",
     level: "text",
-    goal: "Send exact color data to an addressable LED strip.",
-    minutes: 35,
-    concepts: ["RGB color", "addressable LEDs", "timed data", "external power limits"],
-    materials: ["Arduino Uno", "8-pixel NeoPixel strip", "jumper wires", "USB cable"],
+    goal: "Compare two RGB frames the sketch sends to an eight-pixel strip.",
+    minutes: 25,
+    concepts: ["RGB color", "addressable LEDs", "timed data"],
+    materials: ["Arduino Blocks Lab with the pinned Adafruit NeoPixel library or cached firmware", "Optional hardware: Arduino Uno, 8-pixel NeoPixel strip, jumper wires, and USB cable"],
     steps: [
       {
-        title: "Wire data and power",
-        detail: "Connect DIN to D5, 5V to 5V, and ground to the shared ground. Follow the strip arrow from DIN toward the pixels.",
-        action: "wire",
-        checklist: ["D5 reaches DIN", "5V and GND are connected", "The strip direction starts at DIN"]
+        title: "Trace the strip connections",
+        detail: "In Circuit, follow the strip arrow from DIN toward the pixels. Find DIN on D5, 5V and ground.",
+        action: "wire"
       },
       {
-        title: "Choose two colors",
-        detail: "Use NeoPixel color blocks to fill the strip, wait, then fill it with a second color.",
-        action: "code",
-        checklist: ["Both color blocks target the same strip", "A wait separates the colors", "Generated C++ includes Adafruit_NeoPixel.h"]
+        title: "Read two decoded color frames",
+        detail: "In Test, prepare Compiled firmware and select Run. Check the NeoPixel frames readout to see what the sketch sent to each pixel.",
+        action: "compiled-preview",
+        checklist: [
+          "Pause on a frame and note its color code. All eight pixels should show the same code.",
+          "Run again and pause on the other frame. Look for #18A078 and #FF5040 in the two frames.",
+          "Reset and check that the readout waits for a complete frame again.",
+          "Disconnect only the strip’s virtual 5V wire. In Pin timing, check that D5 still carries pulses while the strip stays dark. Reconnect 5V to restore the colors.",
+          "Disconnect only DIN and repeat the test. D5 keeps transmitting, and the strip cannot receive the frame until DIN is reconnected."
+        ]
       },
       {
-        title: "Test the timed pixels",
-        detail: "Run compiled simulation first, then upload and confirm every pixel alternates between the two chosen colors.",
-        action: "test",
-        checklist: ["Compiled simulation shows both colors", "Upload finishes", "All eight physical pixels change together"]
+        title: "Match colors to the code",
+        detail: "In Arduino C++, find the RGB values and the code that writes each frame. Explain how the waits change the pace.",
+        action: "code"
+      },
+      {
+        title: "Try a physical Uno if available",
+        detail: "Check DIN direction, power and the shared ground before uploading. Compare the strip's colors with the simulated frames.",
+        action: "upload"
       }
     ],
-    success: ["All eight pixels alternate between the chosen colors.", "Students can explain why DIN direction and shared ground matter."],
-    teacherNotes: ["The starter's eight dim pixels fit the teaching setup. Larger or brighter strips need a separately rated supply and should not be powered blindly from the Uno 5V pin."],
+    success: ["Students identify both decoded color codes.", "Students can explain why all eight pixels change together in this sketch."],
+    teacherNotes: ["The activity can use cached firmware if the local compiler is unavailable. Larger or brighter physical strips may need a separately rated supply and shared ground."],
     starterProject: starterProjects.neopixelAnimation
+  },
+  {
+    id: "lesson-pwm-duty",
+    title: "PWM Duty Cycle",
+    level: "word",
+    goal: "Compare how long two Uno PWM outputs stay HIGH, then change a block to make them match.",
+    minutes: 15,
+    concepts: ["PWM", "duty cycle", "frequency"],
+    materials: ["Arduino Blocks Lab with a local Uno compiler or cached starter firmware"],
+    steps: [
+      {
+        title: "Predict the two outputs",
+        detail: "In Build, find the PWM blocks for pins 9 and 10. A larger value makes the pin stay HIGH for more of each cycle. Predict which pin has the longer HIGH pulse.",
+        action: "build",
+        checklist: ["Find the value 128 on pin 9 and the value 64 on pin 10."]
+      },
+      {
+        title: "Measure D9 and D10",
+        detail: "In Test, use Compiled firmware and prepare the starter if needed. The virtual Uno generates both signals without any parts or wires.",
+        action: "pin-timing",
+        checklist: [
+          "Run briefly, then pause. In Pin timing, select D9 and compare with D10.",
+          "Use Earlier edges to move back one page, or Oldest edges to jump to the first retained transitions. Choose Latest edges to return to the end.",
+          "Read the duty cycle for both pins in the Pin measurements table.",
+          "Expect about 50% on D9 and 25% on D10. Compare the frequencies. Both should be about 490 Hz.",
+          "Open Cycle statistics and compare the period ranges. Both pins should repeat about every 2.04 ms after the first cycle.",
+          "While paused, select a 100 µs Step interval and choose Step to inspect the waveform in smaller increments."
+        ]
+      },
+      {
+        title: "Make the outputs match",
+        detail: "If the local Uno compiler is available, return to Build and change pin 10's PWM value from 64 to 128. In Test, compile the edited sketch, run, and pause.",
+        action: "reflect",
+        checklist: ["Select D10. Its duty cycle should now be about 50%, with the frequency still about 490 Hz."]
+      }
+    ],
+    success: ["Students can explain why D9 stays HIGH longer even though both pins have the same frequency.", "With the local compiler available, students can edit D10 to match D9 and confirm the result."],
+    teacherNotes: [
+      "Prepare the unedited starter in advance on each Mac when the local compiler will be unavailable. Comparing the two starter outputs works with cached firmware. Preparing an edited sketch needs the local compiler or that exact sketch's cached firmware.",
+      "Pin timing measures simulated digital levels. For this Uno timer, the starter can read 50.2% on D9 and 25.1% on D10."
+    ],
+    starterProject: starterProjects.pwmDuty
+  },
+  {
+    id: "lesson-serial-echo",
+    title: "Serial Echo",
+    level: "word",
+    goal: "Send a message to the virtual Uno and see when its reply becomes a line.",
+    minutes: 10,
+    concepts: ["serial input", "serial output", "line endings", "simulated time"],
+    materials: ["Arduino Blocks Lab with a local Uno compiler or cached firmware"],
+    steps: [
+      {
+        title: "Find the echo block",
+        detail: "In Build, find Echo incoming serial. The sketch sends each received byte back to the sender.",
+        action: "build"
+      },
+      {
+        title: "Send a line to the virtual Uno",
+        detail: "Choose Compiled firmware in Test and compile if needed. This exercise uses the virtual board and needs no wires.",
+        action: "compiled-preview",
+        checklist: [
+          "Choose Step once to start serial. In Sketch Serial, open Send to sketch.",
+          "Keep Newline (LF), enter ping, and press Enter. With the simulation paused, the message stays queued.",
+          "Choose Run. Check that the Uno received five bytes, including the newline, and the sketch echoed ping.",
+          "With the simulation running, select None as the line ending and send one. Look for one under Unfinished line. Select Newline (LF) and send two. The log shows onetwo as one completed line."
+        ]
+      },
+      {
+        title: "Read or save the sketch",
+        detail: "Open Arduino C++ and find Serial.read and Serial.write. Download the sketch if you want a copy.",
+        action: "code"
+      }
+    ],
+    success: ["Students can send a message and find the separate receipt and reply.", "Students can explain why the two fragments appeared as one line."],
+    teacherNotes: ["The virtual Uno receives bytes before the sketch prints a reply. Sketch Serial shows unfinished text below the completed lines."],
+    starterProject: starterProjects.serialEcho
+  },
+  {
+    id: "lesson-voltage-divider",
+    title: "Voltage Divider",
+    level: "word",
+    goal: "Measure the junction between two resistors using the virtual Uno ADC.",
+    minutes: 10,
+    concepts: ["voltage dividers", "analog voltage", "ADC counts"],
+    materials: ["Arduino Blocks Lab with a local Uno compiler or cached firmware"],
+    steps: [
+      {
+        title: "Trace the circuit",
+        detail: "Follow the two 10 kΩ resistors from 5 V to ground. The net between them also reaches A0.",
+        action: "wire"
+      },
+      {
+        title: "Measure the junction",
+        detail: "In Test, choose Compiled firmware, compile the sketch, then Run. This exercise models an unloaded divider on fixed rails.",
+        action: "compiled-preview",
+        checklist: [
+          "Find A0 under ADC readings. Two equal resistors give 2.50 V with a 5 V reference.",
+          "Check that the conversion is 512 and the sketch prints Divider: 512 in Sketch Serial.",
+          "Pause, open Adjust A0 divider, and apply 20000 Ω for the lower resistor. Use ADC breakpoint to run to 682 and inspect the next conversion.",
+          "Try scheduling the same edit after 250 ms in virtual time. Pause before the change and compare with the next matching conversion.",
+          "Reset to clear a queued change and restore the original resistance values."
+        ]
+      }
+    ],
+    success: ["Students can locate the junction and relate half the reference voltage to roughly half of the ADC range."],
+    starterProject: starterProjects.voltageDivider
+  },
+  {
+    id: "lesson-tone-timing",
+    title: "Tone Timing",
+    level: "word",
+    goal: "Compare the two frequencies reaching a virtual piezo buzzer.",
+    minutes: 10,
+    concepts: ["frequency", "period", "square wave"],
+    materials: ["Arduino Blocks Lab with a local Uno compiler or cached firmware"],
+    steps: [
+      {
+        title: "Find the two tones",
+        detail: "Find the 440 Hz and 880 Hz tone blocks in Build. Both drive the buzzer on D8.",
+        action: "build"
+      },
+      {
+        title: "Measure the buzzer signal",
+        detail: "Choose Compiled firmware in Test and compile the starter. Run at a slower speed to make the two tones and the quiet gaps easier to observe.",
+        action: "compiled-preview",
+        checklist: [
+          "Find Buzzer signal. Look for readings near 440 Hz and 880 Hz.",
+          "Watch for the signal to go idle during the gaps.",
+          "Choose Enable sound to hear the two pitches while running. Pause or mute to silence them.",
+          "Pause on each tone and compare the lengths of the cycles in Pin timing on D8."
+        ]
+      }
+    ],
+    success: ["Students can identify both measured frequencies and explain why the faster tone has a shorter period."],
+    starterProject: starterProjects.toneTiming
   }
 ];
 
@@ -1301,7 +1648,7 @@ const bundledVisualRendererIds: Record<ComponentVisualDescriptor["renderer"], Re
 const simulationKinds: ComponentSimulationDescriptor["kind"][] = ["digital", "analog", "protocol", "hybrid", "custom"];
 const blockCategories: Array<BlockDefinition["category"]> = ["logic", "input", "output", "display", "timing", "serial", "motion", "communication"];
 const blockKinds = new Set(blocks.map((block) => block.kind));
-const lessonStepActions: Array<NonNullable<LessonStep["action"]>> = ["build", "wire", "code", "test", "upload", "reflect"];
+const lessonStepActions: Array<NonNullable<LessonStep["action"]>> = ["build", "wire", "code", "test", "quick-preview", "compiled-preview", "pin-timing", "upload", "reflect"];
 const projectSchemaVersions: ProjectDocument["schemaVersion"][] = ["1.0.0", "1.1.0", "2.0.0"];
 
 function record(value: unknown): Record<string, unknown> | undefined {

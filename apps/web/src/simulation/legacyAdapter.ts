@@ -6,6 +6,9 @@ import type { SimulationSnapshot } from "./protocol";
 export function toCircuitRuntimeSnapshot(snapshot: SimulationSnapshot): CircuitRuntimeSnapshot {
   return {
     pinValues: { ...snapshot.pins },
+    pinOutputs: { ...snapshot.pinOutputs },
+    ...(snapshot.supplyVoltagesByNet ? { supplyVoltagesByNet: { ...snapshot.supplyVoltagesByNet } } : {}),
+    quickDividers: structuredClone(snapshot.quickDividers),
     componentState: Object.fromEntries(
       Object.entries(snapshot.components).map(([componentId, state]) => [componentId, { ...state }])
     ),

@@ -54,12 +54,26 @@ export class FirmwareSimulationProtocolHost {
     switch (command.type) {
       case "run":
         return { type: "snapshot", snapshot: runtime.run() };
+      case "run-to-edge":
+        return { type: "snapshot", snapshot: runtime.runToEdge(command.condition) };
+      case "run-to-adc":
+        return { type: "snapshot", snapshot: runtime.runToAdc(command.condition) };
+      case "run-to-serial":
+        return { type: "snapshot", snapshot: runtime.runToSerial(command.text) };
+      case "queue-serial-text":
+        return { type: "snapshot", snapshot: runtime.queueSerialText(command.text) };
       case "pause":
         return { type: "snapshot", snapshot: runtime.pause() };
       case "advance":
         return { type: "snapshot", snapshot: runtime.advanceMicroseconds(command.durationUs) };
       case "reset":
         return { type: "snapshot", snapshot: runtime.reset() };
+      case "schedule-button-pulse":
+        return { type: "snapshot", snapshot: runtime.scheduleButtonPulse(command.pin, command.durationMs) };
+      case "set-divider-resistance":
+        return { type: "snapshot", snapshot: runtime.setDividerResistance(command.adjustment) };
+      case "schedule-analog-step":
+        return { type: "snapshot", snapshot: runtime.scheduleAnalogStep(command.pin, command.value, command.delayMs) };
       case "schedule-digital-input":
         return {
           type: "snapshot",
@@ -75,6 +89,16 @@ export class FirmwareSimulationProtocolHost {
           type: "snapshot",
           snapshot: runtime.setUltrasonicDistance(command.componentId, command.distanceCm)
         };
+      case "set-ultrasonic-echo":
+        return {
+          type: "snapshot",
+          snapshot: runtime.setUltrasonicEcho(command.componentId, command.enabled)
+        };
+      case "set-ultrasonic-skip-next-echo":
+        return {
+          type: "snapshot",
+          snapshot: runtime.setUltrasonicSkipNextEcho(command.componentId, command.queued)
+        };
       case "set-dht-reading":
         return {
           type: "snapshot",
@@ -83,6 +107,10 @@ export class FirmwareSimulationProtocolHost {
             ...(command.temperatureC === undefined ? {} : { temperatureC: command.temperatureC })
           })
         };
+      case "set-dht-checksum-fault":
+        return { type: "snapshot", snapshot: runtime.setDhtChecksumFault(command.componentId, command.queued) };
+      case "restart-with-lcd-address":
+        return { type: "snapshot", snapshot: runtime.restartWithLcdAddress(command.componentId, command.address) };
       case "get-snapshot":
         return { type: "snapshot", snapshot: runtime.snapshot() };
       case "get-capabilities":

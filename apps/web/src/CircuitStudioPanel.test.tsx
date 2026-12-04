@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PinValue, ProjectDocument } from "@abl/block-schema";
-import { components } from "@abl/catalog";
+import { components, starterProjects } from "@abl/catalog";
 import type { RuntimeBoardInput, RuntimeBoardInputTarget } from "./boardInputs";
 import type { CircuitRuntimeSnapshot } from "./circuitRuntime";
 import type { CircuitStudioModel } from "./circuitStudio";
@@ -12,6 +12,7 @@ import { COMPILER_CONTRACT_VERSION, type FirmwareArtifact } from "./compilerAdap
 import type { CompiledFirmwareRuntimeDiagnostics } from "./useCompiledFirmwareRuntime";
 import type { SimulationRuntimeDiagnostics } from "./useSimulationRuntime";
 import CircuitStudioPanel from "./CircuitStudioPanel";
+import { deleteCircuitWire } from "./circuitDocument";
 
 vi.mock("./CircuitLabCanvas", () => ({
   default: () => <div data-testid="circuit-canvas" />
@@ -92,11 +93,13 @@ function renderPanel(
   initialSnapshot: CircuitRuntimeSnapshot,
   onSetInput = vi.fn<(target: RuntimeBoardInputTarget, value: PinValue) => void>(),
   panelModel = model,
-  firmware?: { diagnostics: CompiledFirmwareRuntimeDiagnostics; artifact: FirmwareArtifact }
+  firmware?: { diagnostics: CompiledFirmwareRuntimeDiagnostics; artifact: FirmwareArtifact },
+  panelProject = project
 ) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  const onStepSimulation = vi.fn();
 
   const render = (
     nextSnapshot: CircuitRuntimeSnapshot,
@@ -113,7 +116,7 @@ function renderPanel(
         <CircuitStudioPanel
           focus="test"
           model={panelModel}
-          project={project}
+          project={panelProject}
           definitions={components}
           runtimeSnapshot={nextSnapshot}
           runtimeDiagnostics={nextDiagnostics}
@@ -121,13 +124,14 @@ function renderPanel(
           simulationEngine={firmware ? "firmware" : "quick"}
           compiledFirmwareArtifact={firmware?.artifact}
           onSetInput={onSetInput}
+          onStepSimulation={onStepSimulation}
         />
       );
     });
   };
 
   render(initialSnapshot);
-  return { container, onSetInput, render, root };
+  return { container, onSetInput, onStepSimulation, render, root };
 }
 
 function unmount(root: Root) {
@@ -141,6 +145,189 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   document.body.replaceChildren();
+});
+
+describe("student circuit and simulation guidance", () => {
+  it("shows a bounded LED current estimate for a simple circuit and suppresses it for an open wire", () => {
+    const wired = starterProjects.externalLed;
+    const high: CircuitRuntimeSnapshot = { ...snapshot({ D8: "HIGH" }), pinOutputs: { "8": "HIGH" } };
+    const first = renderPanel([], high, undefined, model, undefined, wired);
+    const reading = (container: HTMLElement) => container.querySelector('[aria-label="External LEDs"]')?.textContent;
+    expect(reading(first.container)).toContain("Estimated current13.6 mA");
+    expect(reading(first.container)).toContain("220 Ω in series");
+    first.render({ ...snapshot({ D8: "HIGH" }), pinOutputs: { "8": "LOW" } });
+    expect(reading(first.container)).toContain("D8 signalLOW");
+    expect(reading(first.container)).toContain("Estimated current0 mA");
+    first.render(snapshot({ D8: "HIGH" }));
+    expect(reading(first.container)).toContain("D8 signalHIGH");
+    expect(reading(first.container)).toContain("LEDOff");
+    expect(reading(first.container)).toContain("Estimated currentNo reading");
+    first.render({ ...snapshot({ D8: 120 }), pinOutputs: { "8": 120 } });
+    expect(reading(first.container)).toContain("LEDOn");
+    expect(reading(first.container)).toContain("Estimated currentNo reading");
+    unmount(first.root);
+
+    const higherResistance = { ...wired, components: wired.components.map(component =>
+      component.componentId === "resistor" ? { ...component, pins: { ...component.pins, resistance: 1_000 } } : component
+    ) };
+    const second = renderPanel([], high, undefined, model, undefined, higherResistance);
+    expect(reading(second.container)).toContain("Estimated current3 mA");
+    unmount(second.root);
+
+    const groundWire = wired.nets?.find(net => net.id === "external-led-ground")?.wires[0]?.id;
+    expect(groundWire).toBeDefined();
+    const disconnected = renderPanel([], high, undefined, model, undefined, deleteCircuitWire(wired, groundWire!));
+    expect(reading(disconnected.container)).toContain("D8 signalHIGH");
+    expect(reading(disconnected.container)).toContain("Off · check wiring");
+    expect(reading(disconnected.container)).not.toContain("Estimated current");
+    unmount(disconnected.root);
+  });
+
+  it("shows the Quick Preview buzzer pitch and gives the wiring repair priority", () => {
+    const wired = starterProjects.toneTiming;
+    const { id } = wired.components.find(part => part.componentId === "buzzer")!;
+    const activeTone = snapshot({}, { [id]: { TONEFREQUENCY: 880 } });
+    const { container, root, render } = renderPanel([], activeTone, undefined, model, undefined, wired);
+    const signal = container.querySelector('[aria-label="Buzzer signal"]')!;
+    expect(signal.querySelector("dt")?.textContent).toBe("Block frequency");
+    expect(signal.querySelector("dd")?.textContent).toBe("880 Hz");
+    expect(signal.querySelector("button")).toBeNull();
+    render(snapshot({}, { [id]: { TONEFREQUENCY: 0 } }));
+    expect(signal.textContent).toContain("Buzzer is quiet.");
+    unmount(root);
+
+    const open = deleteCircuitWire(wired, "tone-ground-wire");
+    const disconnected = renderPanel([], activeTone, undefined, model, undefined, open);
+    const openSignal = disconnected.container.querySelector('[aria-label="Buzzer signal"]')!;
+    expect(openSignal.textContent).toContain("Connect the buzzer’s ground terminal to Arduino GND.");
+    expect(openSignal.querySelector("dd")).toBeNull();
+    unmount(disconnected.root);
+  });
+
+  it("explains the on-board connections only for a project with a built-in Uno LED", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const render = (example: ProjectDocument) => act(() => root.render(
+      <CircuitStudioPanel focus="wire" model={model} project={example} definitions={components} />
+    ));
+
+    render(starterProjects.blink);
+    expect(container.querySelector(".circuit-built-in-note")?.textContent).toMatch(/marked L.*D13.*on-board.*jumper wires/s);
+
+    render(starterProjects.externalLed);
+    expect(container.querySelector(".circuit-built-in-note")).toBeNull();
+    unmount(root);
+  });
+
+  it("returns to Quick preview with focus on the selected engine when the compiler is blocked", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const recheck = vi.fn();
+    const openSetup = vi.fn();
+    const run = vi.fn();
+    function Simulation() {
+      const [engine, setEngine] = useState<"quick" | "firmware">("firmware");
+      return (
+        <CircuitStudioPanel
+          focus="test"
+          model={model}
+          project={starterProjects.blink}
+          definitions={components}
+          simulationEngine={engine}
+          onSimulationEngineChange={setEngine}
+          firmwareCompilerBlock={{ checking: false, detail: "The compiler is unavailable.", recheck, openSetup }}
+          runtimeDiagnostics={engine === "quick" ? {
+            status: "paused", backend: "behavioral-ir-v1", isolation: "worker", virtualTimeUs: 0
+          } : undefined}
+          onRunSimulation={run}
+        />
+      );
+    }
+
+    act(() => root.render(<Simulation />));
+    const [setup, recovery] = Array.from(container.querySelectorAll<HTMLButtonElement>(".firmware-recovery-action"));
+    expect(setup?.textContent).toContain("Hardware setup");
+    act(() => setup?.click());
+    expect(openSetup).toHaveBeenCalledOnce();
+    expect(recovery?.textContent).toContain("Switch to Quick preview");
+    expect(container.querySelector<HTMLButtonElement>(".sim-control-row button")?.disabled).toBe(true);
+    act(() => recovery?.click());
+    expect(document.activeElement?.textContent).toContain("Quick preview");
+    expect(document.activeElement?.getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector(".firmware-prepare-card")).toBeNull();
+    const runButton = container.querySelector<HTMLButtonElement>(".sim-control-row button")!;
+    expect(runButton.disabled).toBe(false);
+    act(() => runButton.click());
+    expect(run).toHaveBeenCalledOnce();
+    expect(recheck).not.toHaveBeenCalled();
+    unmount(root);
+  });
+
+  it("offers an offline restart after the compiled simulator stops", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const restart = vi.fn();
+    const switchEngine = vi.fn();
+    act(() => root.render(
+      <CircuitStudioPanel
+        focus="test"
+        model={model}
+        project={starterProjects.blink}
+        definitions={components}
+        simulationEngine="firmware"
+        onSimulationEngineChange={switchEngine}
+        onPrepareFirmwareSimulation={restart}
+        firmwareCompilerAvailable={false}
+        firmwareCompilerBlock={{ checking: false, detail: "The compiler is offline.", recheck: vi.fn() }}
+        runtimeDiagnostics={{ status: "error", virtualTimeUs: 0, runtimeInterrupted: true, error: "Worker stopped." }}
+      />
+    ));
+    const card = container.querySelector(".firmware-prepare-card")!;
+    expect(card.textContent).toContain("Firmware simulation stopped");
+    expect(card.textContent).toContain("Worker stopped.");
+    expect(card.querySelector("code")).toBeNull();
+    const [restartButton, fallbackButton] = Array.from(card.querySelectorAll("button"));
+    expect(restartButton?.textContent).toBe("Restart firmware");
+    expect(restartButton?.disabled).toBe(false);
+    expect(container.querySelector<HTMLButtonElement>(".sim-control-row button")?.disabled).toBe(true);
+    act(() => restartButton?.click());
+    expect(restart).toHaveBeenCalledOnce();
+    expect(document.activeElement?.textContent).toContain("Compiled firmware");
+    act(() => fallbackButton?.click());
+    expect(switchEngine).toHaveBeenCalledWith("quick");
+    unmount(root);
+  });
+
+  it("keeps a keyboard restart available when Quick Preview stops", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const restart = vi.fn();
+    act(() => root.render(
+      <CircuitStudioPanel
+        focus="test"
+        model={model}
+        project={starterProjects.blink}
+        definitions={components}
+        runtimeDiagnostics={{ status: "error", virtualTimeUs: 0, error: "Worker stopped." }}
+        onRestartQuickPreview={restart}
+      />
+    ));
+    expect(container.querySelector(".bench-status")?.textContent).toContain("Unavailable");
+    const runControls = [...container.querySelectorAll<HTMLButtonElement>(".sim-control-row button")];
+    expect(runControls).toHaveLength(3);
+    expect(runControls.every((button) => button.disabled)).toBe(true);
+    const restartButton = container.querySelector<HTMLButtonElement>(".firmware-prepare-card button");
+    expect(restartButton?.textContent).toBe("Restart Quick Preview");
+    expect(restartButton?.disabled).toBe(false);
+    act(() => restartButton?.click());
+    expect(restart).toHaveBeenCalledOnce();
+    expect(document.activeElement?.textContent).toContain("Quick preview");
+    unmount(root);
+  });
 });
 
 describe("runtime board input controls", () => {
@@ -384,6 +571,33 @@ describe("runtime board input controls", () => {
     expect(view.container.querySelector(".firmware-prepare-card")?.textContent).toContain("Cached firmware restored");
     expect(view.container.querySelector(".firmware-prepare-card")?.textContent).toContain("upload rechecks toolchain");
     expect(view.container.querySelector(".runtime-diagnostics")?.textContent).toContain("Cached exact HEX");
+    const intervals = view.container.querySelector<HTMLSelectElement>(".sim-step-row select")!;
+    expect(intervals.labels?.[0]?.textContent).toContain("Step interval");
+    expect(intervals.value).toBe("1000");
+    act(() => {
+      intervals.value = "10";
+      intervals.dispatchEvent(new Event("change", { bubbles: true }));
+      view.container.querySelectorAll<HTMLButtonElement>(".sim-control-row button")[1]!.click();
+    });
+    expect(view.onStepSimulation).toHaveBeenCalledWith(10);
+    unmount(view.root);
+  });
+
+  it("puts run controls before wiring and shows the LED value reported by the runtime", () => {
+    const view = renderPanel([], snapshot({}));
+    const controls = view.container.querySelector(".sim-control-row")!;
+    const wiring = view.container.querySelector<HTMLDetailsElement>(".test-circuit-details")!;
+    const reading = view.container.querySelector(".board-monitor-reading strong")!;
+    expect(controls.compareDocumentPosition(wiring) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(wiring.open).toBe(false);
+    expect(view.container.querySelector(".sim-step-row")).toBeNull();
+    act(() => controls.querySelectorAll<HTMLButtonElement>("button")[1]!.click());
+    expect(view.onStepSimulation).toHaveBeenCalledWith();
+    expect(reading.textContent).toBe("No reading");
+    view.render(snapshot({ D13: "HIGH" }));
+    expect(reading.textContent).toBe("On");
+    view.render(snapshot({ "13": "LOW" }));
+    expect(reading.textContent).toBe("Off");
     unmount(view.root);
   });
 
@@ -391,27 +605,55 @@ describe("runtime board input controls", () => {
     const view = renderPanel([], snapshot({}));
     const headings = Array.from(view.container.querySelectorAll<HTMLElement>('[role="heading"]'));
 
-    expect(headings.find((heading) => heading.textContent === "Simulator Readiness")?.getAttribute("aria-level")).toBe("3");
+    expect(headings.find((heading) => heading.textContent === "Circuit checks")?.getAttribute("aria-level")).toBe("3");
     expect(headings.find((heading) => heading.textContent === "Simulation Controls")?.getAttribute("aria-level")).toBe("3");
     expect(headings.find((heading) => heading.textContent === "Execution Trace")?.getAttribute("aria-level")).toBe("3");
     unmount(view.root);
   });
 
   it("announces runtime state transitions politely without including virtual time", () => {
-    const view = renderPanel([], snapshot({}));
+    const view = renderPanel([], snapshot({}), undefined, model, undefined, starterProjects.blink);
     const status = view.container.querySelector<HTMLElement>('[role="status"][aria-live="polite"]');
 
     expect(status?.getAttribute("aria-atomic")).toBe("true");
     expect(status?.textContent).toContain("Paused");
     expect(status?.textContent).not.toContain("0 µs");
+    expect(status?.textContent).not.toContain("Built-in LED D13");
+
+    view.render(snapshot({ D13: "HIGH" }));
+    expect(status?.textContent).toContain("Built-in LED D13 is on.");
+    view.render(snapshot({ D13: "LOW" }));
+    expect(status?.textContent).toContain("Built-in LED D13 is off.");
 
     view.render(
-      { ...snapshot({}), running: true },
+      { ...snapshot({ D13: "HIGH" }), running: true },
       { status: "running", backend: "behavioral-ir-v1", isolation: "worker", virtualTimeUs: 9_000_000 }
     );
 
     expect(status?.textContent).toContain("Running");
     expect(status?.textContent).not.toContain("9.0 s");
+    expect(status?.textContent).not.toContain("Built-in LED D13");
+    unmount(view.root);
+  });
+
+  it("shows the actual LCD text next to a keyboard-scrollable log in Test", () => {
+    const weather = starterProjects.dhtDisplay;
+    const lcd = weather.components.find((component) => component.componentId === "lcd-1602-i2c")!;
+    const view = renderPanel([], snapshot({}), vi.fn(), model, undefined, weather);
+    const readouts = view.container.querySelector(".test-readouts")!;
+    const lcdOutput = readouts.querySelector('[aria-label="LCD output"]')!;
+    expect(lcdOutput.querySelector("figcaption")?.textContent).toBe("Status LCD");
+    const text = lcdOutput.querySelector("pre")!;
+    expect(text.textContent).toBe("No text written yet.");
+    expect(text.getAttribute("aria-live")).toBe("polite");
+    expect(readouts.querySelector('[role="log"]')?.getAttribute("tabindex")).toBe("0");
+
+    view.render(snapshot({}, { [lcd.id]: { lastText: "First line\nSecond line" } }));
+    expect(text.textContent).toBe("First line\nSecond line");
+    view.render(snapshot({}, { [lcd.id]: { LASTTEXT: "Quick Preview" } }));
+    expect(text.textContent).toBe("Quick Preview");
+    view.render(snapshot({}));
+    expect(text.textContent).toBe("No text written yet.");
     unmount(view.root);
   });
 

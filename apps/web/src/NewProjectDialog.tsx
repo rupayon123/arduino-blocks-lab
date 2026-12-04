@@ -1,6 +1,7 @@
-import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
+import { useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { SquareStack, Text, X } from "lucide-react";
 import type { ProjectDocument } from "@abl/block-schema";
+import { isolateModalBackground } from "./modalA11y";
 
 export type NewProjectStyle = "icon" | "blocks" | "code";
 
@@ -9,6 +10,7 @@ export type NewProjectStarter = {
   tag: string;
   goal: string;
   project: ProjectDocument;
+  preferredStyle?: NewProjectStyle;
 };
 
 export type NewProjectStyleOption = {
@@ -49,21 +51,27 @@ export default function NewProjectDialog({
   returnFocusRef
 }: Props) {
   const dialogRef = useRef<HTMLElement | null>(null);
+  const scrimRef = useRef<HTMLDivElement | null>(null);
   const initialFocusRef = useRef<HTMLButtonElement | null>(null);
   const styleCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const selectedStyleIndex = styles.findIndex((option) => option.id === selectedStyle);
   const activeStyleIndex = selectedStyleIndex >= 0 ? selectedStyleIndex : 0;
 
-  useEffect(() => {
+  // Release the workspace's inert state before a parent layout effect moves focus.
+  useLayoutEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const previousOverflow = document.body.style.overflow;
+    const restoreBackground = isolateModalBackground(scrimRef.current);
     document.body.style.overflow = "hidden";
     initialFocusRef.current?.focus();
+    if (!dialogRef.current?.contains(document.activeElement)) dialogRef.current?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key !== "Tab") return;
@@ -90,13 +98,14 @@ export default function NewProjectDialog({
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = previousOverflow;
+      restoreBackground();
       const focusTarget =
         previousFocus && previousFocus !== document.body && previousFocus.isConnected
           ? previousFocus
           : returnFocusRef?.current;
       focusTarget?.focus();
     };
-  }, [onClose, returnFocusRef]);
+  }, [returnFocusRef]);
 
   function handleStyleKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
     let nextIndex: number | undefined;
@@ -114,13 +123,14 @@ export default function NewProjectDialog({
   }
 
   return (
-    <div className="modal-scrim" role="presentation" onMouseDown={onClose}>
+    <div ref={scrimRef} className="modal-scrim" role="presentation" onMouseDown={onClose}>
       <section
         ref={dialogRef}
         className="new-project-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="new-project-title"
+        tabIndex={-1}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <button className="modal-close" type="button" aria-label="Close new project" onClick={onClose}>

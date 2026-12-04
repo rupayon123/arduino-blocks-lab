@@ -18,6 +18,27 @@ function studioFor(project = starterProjects.blink) {
 }
 
 describe("circuit studio model", () => {
+  it.each([["5V", 5, 1023], ["3V3", 3.3, 675]] as const)("predicts a fixed ADC reading for an input wired to %s", (rail, volts, counts) => {
+    const project: ProjectDocument = {
+      ...starterProjects.blink,
+      components: [],
+      program: [{ kind: "read-analog-serial", pin: 0, label: "Rail" }],
+      nets: [{
+        id: "rail-sample",
+        endpoints: [
+          { id: "supply", kind: "board-pin", boardId: "arduino-uno", pin: rail },
+          { id: "input", kind: "board-pin", boardId: "arduino-uno", pin: "D14" }
+        ],
+        wires: [{ id: "supply-wire", fromEndpointId: "supply", toEndpointId: "input", color: "red", controlPoints: [] }]
+      }]
+    };
+    const test = studioFor(project).benchTests[0]!;
+    expect(test.title).toBe("Read the rail on A0");
+    expect(test.expected).toContain(`${volts} V gives ${counts} counts`);
+    expect(test.simulation.controls).toEqual([]);
+    expect(simulateBenchReadings(test, { analog: 52 })[0]?.value).toBe(`Rail: ${counts}`);
+  });
+
   it("creates placements, wires, and behavior events for blink", () => {
     const model = studioFor();
 
@@ -165,7 +186,7 @@ describe("circuit studio model", () => {
 
     expect(model.simulatorPlan).toMatchObject({
       tone: "ready",
-      title: "Ready to simulate",
+      title: "Circuit checks passed",
       coveragePercent: 100,
       supportedParts: 1,
       unsupportedParts: [],
@@ -207,7 +228,7 @@ describe("circuit studio model", () => {
     const model = studioFor(brokenBlink);
 
     expect(model.simulatorPlan.tone).toBe("blocked");
-    expect(model.simulatorPlan.title).toBe("Fix before simulating");
+    expect(model.simulatorPlan.title).toBe("Circuit changes needed");
     expect(model.simulatorPlan.items[0]).toMatchObject({
       id: "fix-wiring",
       tone: "blocked"
