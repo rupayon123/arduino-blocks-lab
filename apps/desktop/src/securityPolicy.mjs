@@ -5,6 +5,7 @@ export const APP_HOST = "app";
 export const APP_ENTRY_URL = `${APP_SCHEME}://${APP_HOST}/index.html`;
 export const DEFAULT_AGENT_PORT = 47631;
 export const AGENT_SETUP_DOCS_URL = "https://github.com/rupayon123/arduino-blocks-lab/blob/main/docs/agent-setup.md";
+const REPORT_ISSUE_URL = "https://rupayon-mission-control.rupayon123.chatgpt.site/report?project=arduino-blocks-lab&source=macos";
 const UPLOAD_CONFIRMATION_PATH_PATTERN = /^\/confirm\/[A-Za-z0-9_-]{24}$/u;
 
 function assertAgentPort(agentPort) {
@@ -136,7 +137,7 @@ export function isAllowedRendererRequest(url, resourceType) {
 }
 
 function isAllowedExternalNavigationForOrigin(value, agentHttpOrigin) {
-  if (value === AGENT_SETUP_DOCS_URL) return true;
+  if (value === AGENT_SETUP_DOCS_URL || value === REPORT_ISSUE_URL) return true;
   if (typeof value !== "string") return false;
 
   let parsed;

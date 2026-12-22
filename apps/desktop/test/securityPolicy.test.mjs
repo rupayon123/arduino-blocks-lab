@@ -78,11 +78,12 @@ test("an unavailable or rejected helper has no renderer connection or native rev
   assert.equal(policy.isAllowedRendererRequest("https://example.com/pack.json", "xhr"), true);
 });
 
-test("external navigation permits only the local helper review flow and exact project setup guide", () => {
+test("external navigation permits the local helper review flow and exact support links", () => {
   for (const url of [
     "http://127.0.0.1:47631/",
     "http://127.0.0.1:47631/confirm/abcdefghijklmnopqrstuvwx",
-    "https://github.com/rupayon123/arduino-blocks-lab/blob/main/docs/agent-setup.md"
+    "https://github.com/rupayon123/arduino-blocks-lab/blob/main/docs/agent-setup.md",
+    "https://rupayon-mission-control.rupayon123.chatgpt.site/report?project=arduino-blocks-lab&source=macos"
   ]) {
     assert.equal(isAllowedExternalNavigation(url), true, `expected allow: ${url}`);
   }
@@ -102,6 +103,9 @@ test("external navigation permits only the local helper review flow and exact pr
     "https://user:pass@github.com/rupayon123/arduino-blocks-lab/blob/main/docs/agent-setup.md",
     "http://github.com/rupayon123/arduino-blocks-lab/blob/main/docs/agent-setup.md",
     "https://evil.example/rupayon123/arduino-blocks-lab/blob/main/docs/agent-setup.md",
+    "https://rupayon-mission-control.rupayon123.chatgpt.site/report?project=arduino-blocks-lab&source=web",
+    "https://rupayon-mission-control.rupayon123.chatgpt.site/report?project=arduino-blocks-lab&source=macos&extra=example",
+    "https://rupayon-mission-control.rupayon123.chatgpt.site/console",
     "file:///tmp/confirmation.html",
     "abl://app/index.html",
     "javascript:alert(1)"

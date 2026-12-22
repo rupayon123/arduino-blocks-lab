@@ -7101,7 +7101,7 @@ html[data-theme="dark"] .breadboard-model {
   transform: translateX(-50%);
 }
 
-.more-menu-popover button {
+.more-menu-popover :is(button, .report-issue-link) {
   min-height: 44px;
   display: flex;
   align-items: center;
@@ -7114,7 +7114,14 @@ html[data-theme="dark"] .breadboard-model {
   text-align: left;
 }
 
-.more-menu-popover button:hover {
+.more-menu-popover .report-issue-link {
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  font-weight: 750;
+  text-underline-offset: 3px;
+}
+
+.more-menu-popover :is(button, .report-issue-link):hover {
   border-color: var(--line);
   background: var(--soft-blue);
 }
