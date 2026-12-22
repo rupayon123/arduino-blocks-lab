@@ -14,12 +14,12 @@
   display: flex;
   align-items: center;
   gap: 11px;
-  height: 79px;
+  min-height: 79px;
   border-bottom: 1px solid #d8ded1;
   font-size: 18px;
   letter-spacing: -.035em;
 }
-.workshop-home > header svg {
+.workshop-home > header .workshop-home-logo {
   box-sizing: content-box;
   padding: 8px;
   color: #fff;
@@ -27,6 +27,20 @@
   border-radius: 10px;
   width: 21px;
   height: 21px;
+  flex: none;
+}
+.workshop-home .report-issue-link {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  margin-inline-start: auto;
+  color: var(--bench-accent);
+  font-size: 14px;
+  font-weight: 750;
+  letter-spacing: normal;
+  text-underline-offset: 3px;
 }
 .workshop-intro {
   display: grid;

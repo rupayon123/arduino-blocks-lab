@@ -1,19 +1,25 @@
 import { ArrowRight, BookOpen, CircuitBoard, Clock3 } from "lucide-react";
 import { BoardVisual } from "./BoardVisual";
+import ReportIssueLink from "./ReportIssueLink";
 
 type Props = {
   projectName: string;
+  isDesktopApp?: boolean;
   projectBoard: { id: string; label: string };
   onStart: () => void;
   onResume?: () => void;
   onOpenLessons: () => void;
 };
 
-export default function LandingPage({ projectName, projectBoard, onStart, onResume, onOpenLessons }: Props) {
+export default function LandingPage({ projectName, projectBoard, isDesktopApp, onStart, onResume, onOpenLessons }: Props) {
   const board = onResume ? projectBoard : { id: "arduino-uno", label: "Arduino Uno" };
   return (
     <main className="workshop-home">
-      <header><CircuitBoard aria-hidden="true" /><strong>Arduino Blocks Lab</strong></header>
+      <header>
+        <CircuitBoard className="workshop-home-logo" aria-hidden="true" />
+        <strong>Arduino Blocks Lab</strong>
+        <ReportIssueLink source={isDesktopApp ? "macos" : "web"} />
+      </header>
       <section className="workshop-intro" aria-labelledby="landing-title">
         <div className="intro-copy">
           <span className="lesson-label">{onResume ? "Your workspace" : "First lesson"} <span aria-hidden="true">/</span> {onResume ? "Saved project" : "Arduino Uno"}</span>

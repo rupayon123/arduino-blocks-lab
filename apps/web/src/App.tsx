@@ -73,6 +73,7 @@ import {
 } from "@abl/catalog";
 import { generateSketch } from "@abl/codegen";
 import LandingPage from "./LandingPage";
+import ReportIssueLink from "./ReportIssueLink";
 import WorkshopGuide from "./WorkshopGuide";
 import PhysicalUploadOverview from "./PhysicalUploadOverview";
 import { AGENT_STATUS_URL, agentHealth, agentRpc, openAgentEvents } from "./agentClient";
@@ -197,6 +198,7 @@ type ProjectStyle = "icon" | "blocks" | "code";
 type SimulationEngine = "quick" | "firmware";
 
 type WorkspaceMoreMenuProps = {
+  isDesktopApp?: boolean;
   onGeneratedCode: () => void;
   onLessons: () => void;
   onDownloadSketch: () => void;
@@ -206,6 +208,7 @@ type WorkspaceMoreMenuProps = {
 };
 
 export function WorkspaceMoreMenu({
+  isDesktopApp,
   onGeneratedCode,
   onLessons,
   onDownloadSketch,
@@ -265,6 +268,7 @@ export function WorkspaceMoreMenu({
           <PackagePlus size={16} aria-hidden="true" />
           Hardware packs
         </button>
+        <ReportIssueLink source={isDesktopApp ? "macos" : "web"} />
       </div>
     </details>
   );
@@ -2762,6 +2766,7 @@ export default function App({
   if (landingOpen) {
     return (
       <LandingPage
+        isDesktopApp={isDesktopApp}
         projectName={project.name}
         projectBoard={{ id: project.boardId, label: boardName(project.boardId, activeCatalog) }}
         onStart={() => {
@@ -2791,6 +2796,7 @@ export default function App({
         <div className="topbar-utilities">
           <div className="mode-stack">
             <WorkspaceMoreMenu
+              isDesktopApp={isDesktopApp}
               onGeneratedCode={() => showAuxiliaryView("code")}
               onLessons={() => showAuxiliaryView("lessons")}
               onDownloadSketch={exportSketch}

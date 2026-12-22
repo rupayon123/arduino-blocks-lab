@@ -15,12 +15,19 @@ describe("LandingPage", () => {
 
     expect(html).toContain("Start with Blink");
     expect(html).toContain("Browse lessons");
+    expect(html).toContain('href="https://rupayon-mission-control.rupayon123.chatgpt.site/report?project=arduino-blocks-lab&amp;source=web"');
     expect(html).not.toContain("Continue my project");
     expect(html.match(/class="landing-primary"/g)).toHaveLength(1);
     expect(html.match(/<button/g)).toHaveLength(2);
     expect(html).toContain("wokwi-arduino-uno");
     expect(html).toContain("Digital pin 13");
     expect(html).toContain("Quick Preview");
+  });
+
+  it("tags feedback from the native workbench as macOS", () => {
+    const html = renderToStaticMarkup(<LandingPage {...requiredProps} isDesktopApp />);
+
+    expect(html).toContain('href="https://rupayon-mission-control.rupayon123.chatgpt.site/report?project=arduino-blocks-lab&amp;source=macos"');
   });
 
   it("makes continuing the primary action when a saved project exists", () => {
