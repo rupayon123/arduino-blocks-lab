@@ -17,6 +17,11 @@
     "apps/*",
     "packages/*"
   ],
+  "overrides": {
+    "jsdom@26.1.0": {
+      "parse5": "8.1.1"
+    }
+  },
   "scripts": {
     "dev": "concurrently -n web,agent -c green,cyan \"npm run dev -w @abl/web\" \"npm run dev -w @abl/agent\"",
     "dev:web": "npm run dev -w @abl/web",

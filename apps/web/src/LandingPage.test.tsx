@@ -16,6 +16,7 @@ describe("LandingPage", () => {
     expect(html).toContain("Start with Blink");
     expect(html).toContain("Browse lessons");
     expect(html).toContain('href="https://rupayon-mission-control.rupayon123.chatgpt.site/report?project=arduino-blocks-lab&amp;source=web"');
+    expect(html).toContain('aria-haspopup="dialog"');
     expect(html).not.toContain("Continue my project");
     expect(html.match(/class="landing-primary"/g)).toHaveLength(1);
     expect(html.match(/<button/g)).toHaveLength(2);
@@ -28,6 +29,8 @@ describe("LandingPage", () => {
     const html = renderToStaticMarkup(<LandingPage {...requiredProps} isDesktopApp />);
 
     expect(html).toContain('href="https://rupayon-mission-control.rupayon123.chatgpt.site/report?project=arduino-blocks-lab&amp;source=macos"');
+    expect(html).toContain('target="_blank"');
+    expect(html).not.toContain('aria-haspopup="dialog"');
   });
 
   it("makes continuing the primary action when a saved project exists", () => {
