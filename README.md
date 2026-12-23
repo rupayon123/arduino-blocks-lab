@@ -22,6 +22,14 @@ Arduino Blocks Lab helps a first-time maker move from visual blocks to generated
 
 For a first classroom session, use the [15-minute Blink teacher and IT pilot](docs/classroom-pilot.md).
 
+## Live web app screenshots
+
+The [public web app](https://rupayon123.github.io/arduino-blocks-lab/) shows the built-in Blink example in the block editor and circuit workspace.
+
+![Blink starter open in the Arduino Blocks Lab visual editor](docs/screenshots/blink-blocks.jpg)
+
+![Arduino Uno circuit workspace with the built-in LED and wiring checks](docs/screenshots/blink-circuit.jpg)
+
 ## Start with a working project
 
 Choose **New Project** to see complete examples:
